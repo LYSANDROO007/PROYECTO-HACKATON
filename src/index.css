@@ -1,0 +1,64 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --rc-gradient: linear-gradient(135deg, #E6006B 0%, #6A1B7A 100%);
+  --rc-magenta: #E6006B;
+  --rc-purple: #5B1478;
+  --rc-orange: #FF7A00;
+}
+
+@layer base {
+  html {
+    font-size: 16px;
+    scroll-behavior: smooth;
+  }
+
+  html.rc-font-large {
+    font-size: 18.5px;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #F6F5F9;
+    color: #1A1625;
+  }
+
+  html.dark body {
+    background-color: #0E0A14;
+    color: #FFFFFF;
+  }
+
+  *:focus-visible {
+    outline: 3px solid #FF7A00;
+    outline-offset: 2px;
+  }
+}
+
+.rc-brand-gradient {
+  background: linear-gradient(135deg, #E6006B 0%, #6A1B7A 100%);
+}
+
+.rc-wave-bar {
+  animation: rc-wave 1.1s ease-in-out infinite;
+}
+
+@keyframes rc-wave {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+/* Asegurar que controles de Leaflet no tapen los modales */
+.leaflet-container {
+  font-family: inherit;
+  z-index: 10;
+}
