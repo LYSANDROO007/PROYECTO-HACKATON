@@ -8,6 +8,7 @@ import {
   Polyline,
   Popup,
   TileLayer,
+  useMap,
 } from 'react-leaflet';
 import {
   CORRIDOR_GEOJSON,
@@ -40,6 +41,17 @@ function projectToSvg(lat: number, lng: number): { x: number; y: number } {
     y: Math.max(16, Math.min(214, y)),
   };
 }
+
+const MapResizeHandler: React.FC = () => {
+  const map = useMap();
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [map]);
+  return null;
+};
 
 export const CorridorMap: React.FC<CorridorMapProps> = ({
   isOnline,
@@ -123,9 +135,19 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
             return (
               <g
                 key={node.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`Seleccionar ${node.nombre}, kilómetro ${node.km}`}
                 onClick={() => onSelectNode?.(node.id)}
-                className="cursor-pointer"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectNode?.(node.id);
+                  }
+                }}
+                className="cursor-pointer focus:outline-none"
               >
+                <circle cx={pt.x} cy={pt.y} r={14} fill="transparent" />
                 <circle
                   cx={pt.x}
                   cy={pt.y}
@@ -206,6 +228,7 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         scrollWheelZoom={false}
         className="h-64 w-full"
       >
+        <MapResizeHandler />
         <TileLayer
           attribution="&copy; OpenStreetMap"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"

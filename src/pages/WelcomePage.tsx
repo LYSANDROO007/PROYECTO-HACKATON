@@ -32,12 +32,14 @@ export const WelcomePage: React.FC = () => {
   };
 
   const handleVoiceEnter = () => {
-    speechService.speakText(
-      'Hola, bienvenido a RutaContigo. Estoy listo para ayudarte con trámites, rutas seguras y canales de auxilio.',
-      accessibility.speechRate,
-    );
     navigate('/inicio');
     openVoiceModal();
+    window.setTimeout(() => {
+      speechService.speakText(
+        'Hola, bienvenido a RutaContigo. Toca el botón del micrófono para hablar o elige una pregunta rápida.',
+        accessibility.speechRate,
+      );
+    }, 120);
   };
 
   const handleSaveProfile = (e: React.FormEvent) => {

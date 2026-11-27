@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,9 +6,12 @@ import {
   Compass,
   MapPin,
   MessageSquarePlus,
+  Mic,
+  MicOff,
   Navigation,
   Search,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { AccessibleButton } from '../components/common/AccessibleButton';
@@ -43,9 +46,13 @@ export const RoutesPage: React.FC = () => {
   const [showReportBox, setShowReportBox] = useState(false);
   const [reportText, setReportText] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
+  const [isDictatingReport, setIsDictatingReport] = useState(false);
+  const [isSpeakingAudio, setIsSpeakingAudio] = useState(false);
   const [geoPos, setGeoPos] = useState<GeoPositionState>(() =>
     geoService.getSimulatedPosition(3),
   );
+
+  const stopDictationRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -57,6 +64,14 @@ export const RoutesPage: React.FC = () => {
       active = false;
     };
   }, [accessibility.useSimulatedGps]);
+
+  useEffect(() => {
+    return () => {
+      stopDictationRef.current?.();
+      stopDictationRef.current = null;
+      speechService.stopSpeaking();
+    };
+  }, []);
 
   const filteredNodes = CORRIDOR_NODES.filter((node) =>
     node.nombre.toLowerCase().includes(searchQuery.trim().toLowerCase()),
@@ -72,18 +87,43 @@ export const RoutesPage: React.FC = () => {
   const criticalIncident =
     roadIncidents.find((i) => i.nivelRiesgo === 'alto') || roadIncidents[0];
 
+  const speakWithState = (text: string) => {
+    if (isSpeakingAudio) {
+      speechService.stopSpeaking();
+      setIsSpeakingAudio(false);
+      return;
+    }
+    const started = speechService.speakText(text, accessibility.speechRate, {
+      onStart: () => setIsSpeakingAudio(true),
+      onEnd: () => setIsSpeakingAudio(false),
+      onError: () => setIsSpeakingAudio(false),
+    });
+    if (!started) {
+      setIsSpeakingAudio(false);
+      pushToast('Tu navegador no admite lectura por voz.', 'warning');
+    }
+  };
+
   const handleSpeakPlan = () => {
     const text = `Tu ruta directa hacia ${selectedNode.nombre}, kilómetro ${selectedNode.km}, toma aproximadamente ${selectedNode.tiempoMinDesdePuebla} minutos desde Puebla. Atención: hay alerta por ${criticalIncident?.tipoIncidencia || 'neblina en Cumbres de Maltrata'}.`;
-    speechService.speakText(text, accessibility.speechRate);
+    speakWithState(text);
   };
 
   const handleStartNavigation = () => {
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+    setIsDictatingReport(false);
     setIsNavigating(true);
     setAlertDismissed(false);
     if (voiceGuidance) {
       speechService.speakText(
-        `Iniciando ruta Puebla a Orizaba. ${currentStep.indicacion} Alerta preventiva: ${criticalIncident?.tipoIncidencia ?? 'maneje con precaución'}.`,
+        `Iniciando ruta hacia ${selectedNode.nombre}. ${currentStep.indicacion} Alerta preventiva: ${criticalIncident?.tipoIncidencia ?? 'maneje con precaución'}.`,
         accessibility.speechRate,
+        {
+          onStart: () => setIsSpeakingAudio(true),
+          onEnd: () => setIsSpeakingAudio(false),
+          onError: () => setIsSpeakingAudio(false),
+        },
       );
     }
   };
@@ -92,7 +132,7 @@ export const RoutesPage: React.FC = () => {
     const alertMsg = criticalIncident
       ? `Alerta en ruta, ${criticalIncident.tramo}: ${criticalIncident.tipoIncidencia}. ${criticalIncident.accionPreventiva} ${currentStep.indicacion}`
       : currentStep.indicacion;
-    speechService.speakText(alertMsg, accessibility.speechRate);
+    speakWithState(alertMsg);
   };
 
   const handleStepAdvance = (delta: number) => {
@@ -108,7 +148,45 @@ export const RoutesPage: React.FC = () => {
       speechService.speakText(
         NAVIGATION_STEPS_PUEBLA_ORIZABA[nextIdx].indicacion,
         accessibility.speechRate,
+        {
+          onStart: () => setIsSpeakingAudio(true),
+          onEnd: () => setIsSpeakingAudio(false),
+          onError: () => setIsSpeakingAudio(false),
+        },
       );
+    }
+  };
+
+  const toggleReportDictation = () => {
+    if (isDictatingReport) {
+      stopDictationRef.current?.();
+      stopDictationRef.current = null;
+      setIsDictatingReport(false);
+      return;
+    }
+
+    speechService.stopSpeaking();
+    setIsSpeakingAudio(false);
+    setIsDictatingReport(true);
+
+    const stopFn = speechService.startListening({
+      onTranscript: (text) => {
+        setReportText(text);
+      },
+      onError: (friendlyMsg) => {
+        setIsDictatingReport(false);
+        pushToast(friendlyMsg, 'warning');
+      },
+      onEnd: () => {
+        stopDictationRef.current = null;
+        setIsDictatingReport(false);
+      },
+    });
+
+    if (!stopFn) {
+      setIsDictatingReport(false);
+    } else {
+      stopDictationRef.current = stopFn;
     }
   };
 
@@ -116,6 +194,10 @@ export const RoutesPage: React.FC = () => {
     e.preventDefault();
     const clean = reportText.trim();
     if (!clean) return;
+
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+    setIsDictatingReport(false);
     setSubmittingReport(true);
 
     try {
@@ -161,7 +243,7 @@ export const RoutesPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="rc-brand-gradient inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-extrabold text-white shadow">
             <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-            Ruta Puebla - Orizaba (Activa)
+            Ruta a {selectedNode.nombre.split(' ')[0]} (Activa)
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold ${
@@ -225,7 +307,7 @@ export const RoutesPage: React.FC = () => {
               type="button"
               disabled={stepIndex === 0}
               onClick={() => handleStepAdvance(-1)}
-              className="rounded-full bg-surface-light px-3 py-1.5 font-bold disabled:opacity-40 dark:bg-surface-dark"
+              className="min-h-[40px] rounded-full bg-surface-light px-3.5 py-1.5 font-bold disabled:opacity-40 dark:bg-surface-dark"
             >
               Tramo anterior
             </button>
@@ -236,15 +318,24 @@ export const RoutesPage: React.FC = () => {
               type="button"
               disabled={stepIndex === NAVIGATION_STEPS_PUEBLA_ORIZABA.length - 1}
               onClick={() => handleStepAdvance(1)}
-              className="rounded-full bg-surface-light px-3 py-1.5 font-bold disabled:opacity-40 dark:bg-surface-dark"
+              className="min-h-[40px] rounded-full bg-surface-light px-3.5 py-1.5 font-bold disabled:opacity-40 dark:bg-surface-dark"
             >
               Simular avance
             </button>
           </div>
 
           <AccessibleButton variant="orange" fullWidth onClick={handlePlayAlertVoice}>
-            <Volume2 className="h-5 w-5" aria-hidden="true" />
-            REPRODUCIR ALERTA POR VOZ
+            {isSpeakingAudio ? (
+              <>
+                <VolumeX className="h-5 w-5" aria-hidden="true" />
+                DETENER ALERTA POR VOZ
+              </>
+            ) : (
+              <>
+                <Volume2 className="h-5 w-5" aria-hidden="true" />
+                REPRODUCIR ALERTA POR VOZ
+              </>
+            )}
           </AccessibleButton>
 
           <div className="grid grid-cols-2 gap-2">
@@ -258,7 +349,11 @@ export const RoutesPage: React.FC = () => {
             <AccessibleButton
               variant="neutral"
               onClick={() => {
+                stopDictationRef.current?.();
+                stopDictationRef.current = null;
+                setIsDictatingReport(false);
                 speechService.stopSpeaking();
+                setIsSpeakingAudio(false);
                 setIsNavigating(false);
               }}
             >
@@ -272,7 +367,7 @@ export const RoutesPage: React.FC = () => {
               className="space-y-2.5 rounded-2xl bg-surface-light p-3 dark:bg-surface-dark"
             >
               <label htmlFor="road-report-input" className="block text-xs font-bold">
-                Describe qué ocurre en la carretera (por texto o usando el asistente de voz):
+                Describe qué ocurre en la carretera (escribe o dicta con el micrófono):
               </label>
               <textarea
                 id="road-report-input"
@@ -291,11 +386,26 @@ export const RoutesPage: React.FC = () => {
                 >
                   {submittingReport ? 'Procesando...' : 'Enviar reporte'}
                 </AccessibleButton>
-                <VoiceButton
-                  size="sm"
-                  onClick={() => openVoiceModal('Reportar incidencia en carretera: ')}
-                  ariaLabel="Reportar incidencia por voz"
-                />
+                <button
+                  type="button"
+                  onClick={toggleReportDictation}
+                  aria-label={
+                    isDictatingReport
+                      ? 'Detener dictado de reporte'
+                      : 'Dictar reporte de incidencia por voz'
+                  }
+                  className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full shadow-md transition ${
+                    isDictatingReport
+                      ? 'animate-pulse bg-brand-orange text-ink-primary'
+                      : 'bg-white text-brand-purple hover:bg-purple-50 dark:bg-surface-dark-card dark:text-pink-300'
+                  }`}
+                >
+                  {isDictatingReport ? (
+                    <MicOff className="h-5 w-5" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-5 w-5" aria-hidden="true" />
+                  )}
+                </button>
               </div>
             </form>
           )}
@@ -324,7 +434,7 @@ export const RoutesPage: React.FC = () => {
           </div>
           <VoiceButton
             onClick={() => openVoiceModal()}
-            ariaLabel="Dictar destino por voz"
+            ariaLabel="Abrir asistente de voz para consultar rutas"
           />
         </div>
 
@@ -342,26 +452,42 @@ export const RoutesPage: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="¿A dónde quieres ir hoy?"
-            className="min-h-[48px] w-full rounded-full bg-white pl-10 pr-4 text-sm font-semibold text-ink-primary placeholder:text-ink-secondary shadow-inner"
+            className="min-h-[48px] w-full rounded-full bg-white pl-10 pr-10 text-sm font-semibold text-ink-primary placeholder:text-ink-secondary shadow-inner"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Limpiar búsqueda de destino"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-brand-purple hover:bg-purple-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         {/* Localidades rápidas del corredor */}
         <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
-          {filteredNodes.map((node) => (
-            <button
-              key={node.id}
-              type="button"
-              onClick={() => setSelectedNodeId(node.id)}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${
-                selectedNodeId === node.id
-                  ? 'bg-brand-orange text-ink-primary shadow'
-                  : 'bg-white/20 text-white hover:bg-white/30'
-              }`}
-            >
-              {node.nombre.split(' ')[0]} (km {node.km})
-            </button>
-          ))}
+          {filteredNodes.length === 0 ? (
+            <span className="text-xs font-semibold text-pink-100">
+              No hay localidades que coincidan con "{searchQuery}".
+            </span>
+          ) : (
+            filteredNodes.map((node) => (
+              <button
+                key={node.id}
+                type="button"
+                onClick={() => setSelectedNodeId(node.id)}
+                className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${
+                  selectedNodeId === node.id
+                    ? 'bg-brand-orange text-ink-primary shadow'
+                    : 'bg-white/20 text-white hover:bg-white/30'
+                }`}
+              >
+                {node.nombre.split(' ')[0]} (km {node.km})
+              </button>
+            ))
+          )}
         </div>
       </header>
 
@@ -404,10 +530,22 @@ export const RoutesPage: React.FC = () => {
             <button
               type="button"
               onClick={handleSpeakPlan}
-              aria-label="Escuchar resumen de tu ruta directa"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-purple text-white shadow-md hover:bg-brand-purple-hover"
+              aria-label={
+                isSpeakingAudio
+                  ? 'Detener resumen de tu ruta directa'
+                  : 'Escuchar resumen de tu ruta directa'
+              }
+              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-white shadow-md transition ${
+                isSpeakingAudio
+                  ? 'bg-brand-orange text-ink-primary'
+                  : 'bg-brand-purple hover:bg-brand-purple-hover'
+              }`}
             >
-              <Volume2 className="h-6 w-6" aria-hidden="true" />
+              {isSpeakingAudio ? (
+                <VolumeX className="h-6 w-6" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-6 w-6" aria-hidden="true" />
+              )}
             </button>
           </div>
 
@@ -459,14 +597,36 @@ export const RoutesPage: React.FC = () => {
               <label htmlFor="plan-report-input" className="block text-xs font-bold">
                 Describe la situación en carretera:
               </label>
-              <input
-                id="plan-report-input"
-                type="text"
-                value={reportText}
-                onChange={(e) => setReportText(e.target.value)}
-                placeholder="Ej. Hay obra vial pasando Acatzingo"
-                className="min-h-[44px] w-full rounded-xl border border-purple-200 bg-white px-3 text-sm dark:border-surface-dark-border dark:bg-surface-dark-card dark:text-white"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  id="plan-report-input"
+                  type="text"
+                  value={reportText}
+                  onChange={(e) => setReportText(e.target.value)}
+                  placeholder="Ej. Hay obra vial pasando Acatzingo"
+                  className="min-h-[44px] flex-1 rounded-xl border border-purple-200 bg-white px-3 text-sm dark:border-surface-dark-border dark:bg-surface-dark-card dark:text-white"
+                />
+                <button
+                  type="button"
+                  onClick={toggleReportDictation}
+                  aria-label={
+                    isDictatingReport
+                      ? 'Detener dictado de reporte'
+                      : 'Dictar reporte vial por voz'
+                  }
+                  className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow transition ${
+                    isDictatingReport
+                      ? 'animate-pulse bg-brand-orange text-ink-primary'
+                      : 'bg-white text-brand-purple hover:bg-purple-50 dark:bg-surface-dark-card dark:text-pink-300'
+                  }`}
+                >
+                  {isDictatingReport ? (
+                    <MicOff className="h-5 w-5" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-5 w-5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
               <AccessibleButton
                 type="submit"
                 variant="purple"

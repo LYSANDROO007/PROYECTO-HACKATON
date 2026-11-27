@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Calendar, MapPin, Sparkles, Volume2 } from 'lucide-react';
+import { ArrowLeft, Calendar, MapPin, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AccessibleButton } from '../components/common/AccessibleButton';
 import { Card } from '../components/common/Card';
@@ -8,6 +8,7 @@ import { useAppContext } from '../context/AppContext';
 import { EVENTOS_SEED } from '../data/eventosSeed';
 import { useAccessibility } from '../hooks/useAccessibility';
 import { useConnectivity } from '../hooks/useConnectivity';
+import { useOfflineQueue } from '../hooks/useOfflineQueue';
 import { geminiService } from '../services/geminiService';
 import { speechService } from '../services/speechService';
 import { storageService } from '../services/storageService';
@@ -15,30 +16,60 @@ import { AssistantResponse, CommunityEvent } from '../types';
 
 export const EventsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { openVoiceModal } = useAppContext();
+  const { openVoiceModal, pushToast } = useAppContext();
   const { accessibility } = useAccessibility();
   const { isOnline } = useConnectivity();
+  const { enqueueOfflineTask } = useOfflineQueue();
 
   const [eventos, setEventos] = useState<CommunityEvent[]>(EVENTOS_SEED);
   const [expandedId, setExpandedId] = useState<string>(EVENTOS_SEED[0].id);
   const [rawNotice, setRawNotice] = useState('');
   const [organizing, setOrganizing] = useState(false);
   const [organizedResp, setOrganizedResp] = useState<AssistantResponse | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
 
   useEffect(() => {
     void (async () => {
       const cached = await storageService.getEventos();
       if (cached.length > 0) setEventos(cached);
     })();
+    return () => {
+      speechService.stopSpeaking();
+    };
   }, []);
+
+  const toggleSpeak = (key: string, text: string) => {
+    if (speakingKey === key) {
+      speechService.stopSpeaking();
+      setSpeakingKey(null);
+      return;
+    }
+    const started = speechService.speakText(text, accessibility.speechRate, {
+      onStart: () => setSpeakingKey(key),
+      onEnd: () => setSpeakingKey(null),
+      onError: () => setSpeakingKey(null),
+    });
+    if (!started) setSpeakingKey(null);
+  };
 
   const handleOrganizeNotice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rawNotice.trim()) return;
+    const clean = rawNotice.trim();
+    if (!clean) return;
     setOrganizing(true);
     try {
-      const res = await geminiService.organizeCommunityEvent(rawNotice, isOnline);
+      const res = await geminiService.organizeCommunityEvent(clean, isOnline);
       setOrganizedResp(res);
+      setRawNotice('');
+
+      if (!isOnline) {
+        await enqueueOfflineTask('consulta', clean, 'Aviso comunitario');
+        pushToast('Sin conexión: aviso guardado en la cola de sincronización.', 'warning');
+      }
+
+      if (accessibility.autoReadAudio) {
+        toggleSpeak('org-resp', res.textoVoz);
+      }
     } finally {
       setOrganizing(false);
     }
@@ -57,7 +88,7 @@ export const EventsPage: React.FC = () => {
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             Inicio
           </button>
-          <VoiceButton onClick={() => openVoiceModal('Eventos comunitarios')} />
+          <VoiceButton onClick={() => openVoiceModal('¿Qué eventos comunitarios hay?')} />
         </div>
 
         <h1 className="text-2xl font-extrabold">Eventos Comunitarios</h1>
@@ -169,14 +200,21 @@ export const EventsPage: React.FC = () => {
 
               <div className="mt-4 flex flex-wrap gap-2">
                 <AccessibleButton
-                  variant="purple"
-                  onClick={() =>
-                    speechService.speakText(ev.resumenVoz, accessibility.speechRate)
-                  }
+                  variant={speakingKey === ev.id ? 'orange' : 'purple'}
+                  onClick={() => toggleSpeak(ev.id, ev.resumenVoz)}
                   className="flex-1"
                 >
-                  <Volume2 className="h-4 w-4" aria-hidden="true" />
-                  Escuchar
+                  {speakingKey === ev.id ? (
+                    <>
+                      <VolumeX className="h-4 w-4" aria-hidden="true" />
+                      Detener
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="h-4 w-4" aria-hidden="true" />
+                      Escuchar
+                    </>
+                  )}
                 </AccessibleButton>
                 <AccessibleButton
                   variant="outline-magenta"
@@ -222,7 +260,33 @@ export const EventsPage: React.FC = () => {
 
           {organizedResp && (
             <div className="mt-3 rounded-2xl bg-surface-light p-3 text-sm dark:bg-surface-dark">
+              {organizedResp.aviso && (
+                <p className="mb-2 text-xs font-bold text-alert-warn-text dark:text-amber-300">
+                  {organizedResp.aviso}
+                </p>
+              )}
               <p className="whitespace-pre-line">{organizedResp.textoPantalla}</p>
+              <button
+                type="button"
+                onClick={() => toggleSpeak('org-resp', organizedResp.textoVoz)}
+                className={`mt-3 inline-flex min-h-[42px] items-center gap-1.5 rounded-full px-4 text-xs font-bold transition ${
+                  speakingKey === 'org-resp'
+                    ? 'bg-brand-orange text-ink-primary'
+                    : 'bg-brand-purple text-white'
+                }`}
+              >
+                {speakingKey === 'org-resp' ? (
+                  <>
+                    <VolumeX className="h-4 w-4" aria-hidden="true" />
+                    Detener lectura
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    Escuchar guía
+                  </>
+                )}
+              </button>
             </div>
           )}
         </Card>

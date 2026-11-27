@@ -192,7 +192,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isOnline || syncLockRef.current) return;
 
     const currentQueue = await storageService.getOfflineQueue();
-    const pendingItems = currentQueue.filter((item) => item.status === 'pending');
+    const pendingItems = currentQueue.filter(
+      (item) => item.status === 'pending' || item.status === 'syncing',
+    );
     if (pendingItems.length === 0) return;
 
     syncLockRef.current = true;

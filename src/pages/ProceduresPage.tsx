@@ -6,6 +6,8 @@ import {
   Search,
   Sparkles,
   Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 import { AccessibleButton } from '../components/common/AccessibleButton';
 import { Card } from '../components/common/Card';
@@ -32,12 +34,16 @@ export const ProceduresPage: React.FC = () => {
   const [aiQuery, setAiQuery] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AssistantResponse | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
 
   useEffect(() => {
     void (async () => {
       const cached = await storageService.getTramites();
       if (cached.length > 0) setTramites(cached);
     })();
+    return () => {
+      speechService.stopSpeaking();
+    };
   }, []);
 
   const filtered = tramites.filter((t) => {
@@ -50,12 +56,26 @@ export const ProceduresPage: React.FC = () => {
     );
   });
 
+  const toggleSpeak = (key: string, text: string) => {
+    if (speakingKey === key) {
+      speechService.stopSpeaking();
+      setSpeakingKey(null);
+      return;
+    }
+    const started = speechService.speakText(text, accessibility.speechRate, {
+      onStart: () => setSpeakingKey(key),
+      onEnd: () => setSpeakingKey(null),
+      onError: () => setSpeakingKey(null),
+    });
+    if (!started) setSpeakingKey(null);
+  };
+
   const handleSpeakRequisitos = (tramite: Tramite) => {
     const reqText = tramite.requisitos
       .map((req, idx) => `Requisito ${idx + 1}: ${req}`)
       .join('. ');
     const fullText = `${tramite.titulo}. ${tramite.resumenVoz}. Lista de requisitos: ${reqText}. Costo: ${tramite.costo}`;
-    speechService.speakText(fullText, accessibility.speechRate);
+    toggleSpeak(`req-${tramite.id}`, fullText);
   };
 
   const handleAskSimplify = async (e: React.FormEvent) => {
@@ -67,6 +87,7 @@ export const ProceduresPage: React.FC = () => {
     try {
       const res = await geminiService.simplifyProcedure(clean, isOnline);
       setAiResult(res);
+      setAiQuery('');
 
       if (!isOnline) {
         await enqueueOfflineTask('consulta', clean, 'Simplificación de Trámite');
@@ -77,7 +98,7 @@ export const ProceduresPage: React.FC = () => {
       }
 
       if (accessibility.autoReadAudio) {
-        speechService.speakText(res.textoVoz, accessibility.speechRate);
+        toggleSpeak('ai-result', res.textoVoz);
       }
     } finally {
       setAiLoading(false);
@@ -94,6 +115,7 @@ export const ProceduresPage: React.FC = () => {
               type="button"
               onClick={() => {
                 speechService.stopSpeaking();
+                setSpeakingKey(null);
                 setSelectedTramite(null);
               }}
               aria-label="Volver al listado de trámites"
@@ -102,7 +124,7 @@ export const ProceduresPage: React.FC = () => {
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               Trámites
             </button>
-            <VoiceButton onClick={() => openVoiceModal(selectedTramite.titulo)} />
+            <VoiceButton onClick={() => openVoiceModal(`¿Qué necesito para ${selectedTramite.titulo}?`)} />
           </div>
 
           <span className="inline-block rounded-full bg-white/20 px-3 py-0.5 text-[11px] font-bold">
@@ -157,12 +179,21 @@ export const ProceduresPage: React.FC = () => {
 
             <div className="mt-5">
               <AccessibleButton
-                variant="purple"
+                variant={speakingKey === `req-${selectedTramite.id}` ? 'orange' : 'purple'}
                 fullWidth
                 onClick={() => handleSpeakRequisitos(selectedTramite)}
               >
-                <Volume2 className="h-5 w-5" aria-hidden="true" />
-                ESCUCHAR REQUISITOS
+                {speakingKey === `req-${selectedTramite.id}` ? (
+                  <>
+                    <VolumeX className="h-5 w-5" aria-hidden="true" />
+                    DETENER LECTURA
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-5 w-5" aria-hidden="true" />
+                    ESCUCHAR REQUISITOS
+                  </>
+                )}
               </AccessibleButton>
             </div>
           </Card>
@@ -227,8 +258,18 @@ export const ProceduresPage: React.FC = () => {
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Buscar trámite (ej. Acta, Apoyo, Credencial)"
-            className="min-h-[48px] w-full rounded-full bg-white pl-10 pr-4 text-sm font-semibold text-ink-primary placeholder:text-ink-secondary shadow-inner"
+            className="min-h-[48px] w-full rounded-full bg-white pl-10 pr-10 text-sm font-semibold text-ink-primary placeholder:text-ink-secondary shadow-inner"
           />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              aria-label="Limpiar búsqueda de trámites"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-brand-purple hover:bg-purple-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -314,13 +355,24 @@ export const ProceduresPage: React.FC = () => {
               </p>
               <button
                 type="button"
-                onClick={() =>
-                  speechService.speakText(aiResult.textoVoz, accessibility.speechRate)
-                }
-                className="mt-3 inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-brand-purple px-4 text-xs font-bold text-white"
+                onClick={() => toggleSpeak('ai-result', aiResult.textoVoz)}
+                className={`mt-3 inline-flex min-h-[42px] items-center gap-1.5 rounded-full px-4 text-xs font-bold transition ${
+                  speakingKey === 'ai-result'
+                    ? 'bg-brand-orange text-ink-primary'
+                    : 'bg-brand-purple text-white'
+                }`}
               >
-                <Volume2 className="h-4 w-4" aria-hidden="true" />
-                Escuchar explicación
+                {speakingKey === 'ai-result' ? (
+                  <>
+                    <VolumeX className="h-4 w-4" aria-hidden="true" />
+                    Detener explicación
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    Escuchar explicación
+                  </>
+                )}
               </button>
             </div>
           )}

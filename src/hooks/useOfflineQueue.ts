@@ -9,7 +9,9 @@ export function useOfflineQueue() {
     isSyncingQueue,
   } = useAppContext();
 
-  const pendingCount = offlineQueue.filter((item) => item.status === 'pending').length;
+  const pendingCount = offlineQueue.filter(
+    (item) => item.status === 'pending' || item.status === 'syncing',
+  ).length;
   const syncedCount = offlineQueue.filter((item) => item.status === 'synced').length;
 
   return {

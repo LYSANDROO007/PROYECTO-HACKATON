@@ -46,15 +46,20 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   const [processing, setProcessing] = useState(false);
   const [sttNotice, setSttNotice] = useState('');
   const [response, setResponse] = useState<AssistantResponse | null>(null);
+
   const stopListeningRef = useRef<(() => void) | null>(null);
+  const isMountedRef = useRef(true);
+  const submittedTurnRef = useRef(false);
+  const processingRef = useRef(false);
 
   const sttSupported = speechService.isSttSupported();
 
   const handleQuery = useCallback(
     async (rawQuery: string) => {
       const clean = rawQuery.trim();
-      if (!clean) return;
+      if (!clean || processingRef.current) return;
 
+      processingRef.current = true;
       setTranscript(clean);
       setTextInput('');
       setProcessing(true);
@@ -62,6 +67,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
       try {
         const res = await geminiService.askAssistant(clean, isOnline);
+        if (!isMountedRef.current) return;
         setResponse(res);
 
         if (!isOnline) {
@@ -71,7 +77,10 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
         speechService.speakText(res.textoVoz, accessibility.speechRate);
       } finally {
-        setProcessing(false);
+        processingRef.current = false;
+        if (isMountedRef.current) {
+          setProcessing(false);
+        }
       }
     },
     [isOnline, enqueueOfflineTask, pushToast, accessibility.speechRate],
@@ -84,8 +93,11 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   }, [voiceInitialPrompt, handleQuery]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       stopListeningRef.current?.();
+      stopListeningRef.current = null;
       speechService.stopSpeaking();
     };
   }, []);
@@ -93,31 +105,42 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   const toggleMic = () => {
     if (listening) {
       stopListeningRef.current?.();
+      stopListeningRef.current = null;
       setListening(false);
       return;
     }
 
+    if (processingRef.current) return;
+
     speechService.stopSpeaking();
     setSttNotice('');
     setListening(true);
+    submittedTurnRef.current = false;
     let latestText = '';
 
     const stopFn = speechService.startListening({
       onTranscript: (text, isFinal) => {
+        if (!isMountedRef.current) return;
         latestText = text;
         setTranscript(text);
-        if (isFinal && text.trim()) {
+        if (isFinal && text.trim() && !submittedTurnRef.current) {
+          submittedTurnRef.current = true;
+          stopListeningRef.current = null;
           setListening(false);
           void handleQuery(text);
         }
       },
       onError: (friendly) => {
+        if (!isMountedRef.current) return;
         setSttNotice(friendly);
         setListening(false);
       },
       onEnd: () => {
+        if (!isMountedRef.current) return;
+        stopListeningRef.current = null;
         setListening(false);
-        if (latestText.trim() && !processing) {
+        if (latestText.trim() && !submittedTurnRef.current && !processingRef.current) {
+          submittedTurnRef.current = true;
           void handleQuery(latestText);
         }
       },
@@ -131,6 +154,8 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   };
 
   const handleNavigate = (path: string) => {
+    stopListeningRef.current?.();
+    stopListeningRef.current = null;
     speechService.stopSpeaking();
     if (!asFullPage) {
       closeVoiceModal();
@@ -154,7 +179,11 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           {!asFullPage && (
             <button
               type="button"
-              onClick={closeVoiceModal}
+              onClick={() => {
+                stopListeningRef.current?.();
+                stopListeningRef.current = null;
+                closeVoiceModal();
+              }}
               aria-label="Cerrar asistente de voz"
               className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30"
             >
@@ -167,12 +196,13 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
           <button
             type="button"
             onClick={toggleMic}
+            disabled={processing}
             aria-label={
               listening
                 ? 'Detener escucha del micrófono'
                 : 'Activar micrófono para hablar ahora'
             }
-            className={`flex h-24 w-24 items-center justify-center rounded-full border-4 border-white/60 shadow-2xl transition-all ${
+            className={`flex h-24 w-24 items-center justify-center rounded-full border-4 border-white/60 shadow-2xl transition-all disabled:opacity-60 ${
               listening
                 ? 'scale-105 bg-brand-orange text-ink-primary animate-pulse'
                 : 'bg-brand-purple text-white hover:bg-brand-purple-hover'
@@ -244,8 +274,9 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
             <button
               key={prompt}
               type="button"
+              disabled={processing}
               onClick={() => void handleQuery(prompt)}
-              className="rounded-full border border-purple-200 bg-white px-3 py-1.5 text-xs font-semibold text-brand-purple hover:bg-purple-50 dark:border-surface-dark-border dark:bg-surface-dark-card dark:text-pink-200"
+              className="rounded-full border border-purple-200 bg-white px-3 py-1.5 text-xs font-semibold text-brand-purple hover:bg-purple-50 disabled:opacity-50 dark:border-surface-dark-border dark:bg-surface-dark-card dark:text-pink-200"
             >
               {prompt}
             </button>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   CalendarHeart,
@@ -6,6 +6,7 @@ import {
   PhoneCall,
   ShieldAlert,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AccessibleButton } from '../components/common/AccessibleButton';
@@ -20,12 +21,30 @@ export const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const { openVoiceModal, userProfile } = useAppContext();
   const { accessibility } = useAccessibility();
+  const [isSpeaking, setIsSpeaking] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      speechService.stopSpeaking();
+    };
+  }, []);
 
   const handleListenTramites = () => {
-    speechService.speakText(
+    if (isSpeaking) {
+      speechService.stopSpeaking();
+      setIsSpeaking(false);
+      return;
+    }
+    const started = speechService.speakText(
       'Simplificación de trámites: consulta pasos sencillos y requisitos claros para actas de nacimiento, pensión del bienestar, IMSS Bienestar, becas educativas y credencial para personas con discapacidad, todo disponible sin internet.',
       accessibility.speechRate,
+      {
+        onStart: () => setIsSpeaking(true),
+        onEnd: () => setIsSpeaking(false),
+        onError: () => setIsSpeaking(false),
+      },
     );
+    if (!started) setIsSpeaking(false);
   };
 
   return (
@@ -70,13 +89,26 @@ export const HomePage: React.FC = () => {
 
           <div className="mt-4 flex flex-wrap gap-2.5">
             <AccessibleButton
-              variant="purple"
+              variant={isSpeaking ? 'orange' : 'purple'}
               onClick={handleListenTramites}
-              aria-label="Escuchar resumen de simplificación de trámites"
+              aria-label={
+                isSpeaking
+                  ? 'Detener lectura de simplificación de trámites'
+                  : 'Escuchar resumen de simplificación de trámites'
+              }
               className="flex-1"
             >
-              <Volume2 className="h-5 w-5" aria-hidden="true" />
-              Escuchar
+              {isSpeaking ? (
+                <>
+                  <VolumeX className="h-5 w-5" aria-hidden="true" />
+                  Detener
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-5 w-5" aria-hidden="true" />
+                  Escuchar
+                </>
+              )}
             </AccessibleButton>
             <AccessibleButton
               variant="outline-magenta"

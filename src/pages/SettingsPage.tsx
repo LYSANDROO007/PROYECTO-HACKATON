@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -35,8 +35,13 @@ export const SettingsPage: React.FC = () => {
   const [keyInput, setKeyInput] = useState(geminiApiKey);
   const [showKey, setShowKey] = useState(false);
 
+  useEffect(() => {
+    setKeyInput(geminiApiKey);
+  }, [geminiApiKey]);
+
   const handleSaveKey = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!keyInput.trim()) return;
     saveGeminiApiKey(keyInput);
   };
 
@@ -83,6 +88,7 @@ export const SettingsPage: React.FC = () => {
                 <button
                   key={size}
                   type="button"
+                  aria-pressed={accessibility.fontSize === size}
                   onClick={() => updateAccessibility({ fontSize: size })}
                   className={`min-h-[44px] rounded-full text-xs font-extrabold capitalize transition ${
                     accessibility.fontSize === size
@@ -109,6 +115,7 @@ export const SettingsPage: React.FC = () => {
                 <button
                   key={rate.id}
                   type="button"
+                  aria-pressed={accessibility.speechRate === rate.id}
                   onClick={() => updateAccessibility({ speechRate: rate.id })}
                   className={`min-h-[44px] rounded-full text-xs font-extrabold transition ${
                     accessibility.speechRate === rate.id
@@ -319,12 +326,17 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <AccessibleButton type="submit" variant="magenta">
+              <AccessibleButton
+                type="submit"
+                variant="magenta"
+                disabled={!keyInput.trim()}
+              >
                 Guardar clave
               </AccessibleButton>
               <AccessibleButton
                 type="button"
                 variant="neutral"
+                disabled={!geminiApiKey && !keyInput.trim()}
                 onClick={() => {
                   setKeyInput('');
                   saveGeminiApiKey('');

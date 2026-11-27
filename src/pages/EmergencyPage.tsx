@@ -5,6 +5,7 @@ import {
   PhoneCall,
   ShieldAlert,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Card } from '../components/common/Card';
@@ -23,6 +24,27 @@ export const EmergencyPage: React.FC = () => {
 
   const [channels, setChannels] = useState<EmergencyChannel[]>(EMERGENCY_CHANNELS);
   const [protocols, setProtocols] = useState<SafetyProtocol[]>(SAFETY_PROTOCOLS);
+  const [speakingProtId, setSpeakingProtId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      speechService.stopSpeaking();
+    };
+  }, []);
+
+  const handleToggleSpeakProtocol = (prot: SafetyProtocol) => {
+    if (speakingProtId === prot.id) {
+      speechService.stopSpeaking();
+      setSpeakingProtId(null);
+      return;
+    }
+    const started = speechService.speakText(prot.resumenVoz, accessibility.speechRate, {
+      onStart: () => setSpeakingProtId(prot.id),
+      onEnd: () => setSpeakingProtId(null),
+      onError: () => setSpeakingProtId(null),
+    });
+    if (!started) setSpeakingProtId(null);
+  };
 
   useEffect(() => {
     void (async () => {
@@ -142,13 +164,24 @@ export const EmergencyPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() =>
-                  speechService.speakText(prot.resumenVoz, accessibility.speechRate)
-                }
-                className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-brand-purple px-4 text-xs font-bold text-white hover:bg-brand-purple-hover"
+                onClick={() => handleToggleSpeakProtocol(prot)}
+                className={`mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full px-4 text-xs font-bold transition ${
+                  speakingProtId === prot.id
+                    ? 'bg-brand-orange text-ink-primary'
+                    : 'bg-brand-purple text-white hover:bg-brand-purple-hover'
+                }`}
               >
-                <Volume2 className="h-4 w-4" aria-hidden="true" />
-                Escuchar protocolo por voz
+                {speakingProtId === prot.id ? (
+                  <>
+                    <VolumeX className="h-4 w-4" aria-hidden="true" />
+                    Detener lectura por voz
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    Escuchar protocolo por voz
+                  </>
+                )}
               </button>
             </Card>
           ))}
