@@ -2,7 +2,7 @@ import { EMERGENCY_CHANNELS, SAFETY_PROTOCOLS } from '../data/auxilioSeed';
 import { INITIAL_ROAD_INCIDENTS } from '../data/corridorPueblaOrizaba';
 import { EVENTOS_SEED } from '../data/eventosSeed';
 import { TRAMITES_SEED } from '../data/tramitesSeed';
-import { AssistantResponse, IncidentCategory } from '../types';
+import { AssistantResponse, RoadIncident } from '../types';
 import { storageService } from './storageService';
 
 const GEMINI_ENDPOINT =
@@ -84,6 +84,7 @@ export function adaptForVoice(text: string): string {
 function buildLocalIntelligentAnswer(query: string): Omit<AssistantResponse, 'origen'> {
   const q = normalize(query);
 
+  // 1. Emergencias y auxilio vial / salud
   if (
     q.includes('emergencia') ||
     q.includes('auxilio') ||
@@ -107,6 +108,7 @@ function buildLocalIntelligentAnswer(query: string): Omit<AssistantResponse, 'or
     };
   }
 
+  // 2. Estado de ruta / neblina / Maltrata
   if (
     q.includes('ruta') ||
     q.includes('neblina') ||
@@ -126,6 +128,7 @@ function buildLocalIntelligentAnswer(query: string): Omit<AssistantResponse, 'or
     };
   }
 
+  // 3. Eventos comunitarios
   if (
     q.includes('evento') ||
     q.includes('jornada') ||
@@ -148,6 +151,7 @@ function buildLocalIntelligentAnswer(query: string): Omit<AssistantResponse, 'or
     };
   }
 
+  // 4. Coincidencia con catálogo de trámites
   const matchedTramite = TRAMITES_SEED.find((t) => {
     const titleWords = normalize(t.titulo).split(' ');
     const cat = normalize(t.categoria);
@@ -173,6 +177,7 @@ function buildLocalIntelligentAnswer(query: string): Omit<AssistantResponse, 'or
     };
   }
 
+  // 5. Respuesta general de guía ciudadana
   return {
     textoPantalla: `Guía ciudadana RutaContigo para "${query}":\n1. Identifica tu trámite o apoyo en la pestaña Trámites (actas, pensión, becas, salud o credencial de discapacidad).\n2. Prepara identificación oficial, CURP y comprobante de domicilio.\n3. Consulta en el módulo DIF o Presidencia Municipal de Puebla, Amozoc, Acatzingo, Esperanza u Orizaba.`,
     textoVoz: `Para tu consulta sobre ${query}, revisa la sección de Trámites en RutaContigo. Ten listos tu CURP, identificación y comprobante de domicilio, y acude al módulo municipal o DIF más cercano en el corredor Puebla Orizaba.`,
@@ -184,57 +189,34 @@ function buildLocalIntelligentAnswer(query: string): Omit<AssistantResponse, 'or
   };
 }
 
-function buildLocalIncidentSummary(reportText: string): {
-  categoria: IncidentCategory;
-  tipoIncidencia: string;
-  tramo: string;
-  nivelRiesgo: 'alto' | 'medio' | 'bajo';
-  accionPreventiva: string;
-} {
+function buildLocalIncidentSummary(reportText: string): RoadIncident['nivelRiesgo'] extends never
+  ? never
+  : {
+      tipoIncidencia: string;
+      tramo: string;
+      nivelRiesgo: 'alto' | 'medio' | 'bajo';
+      accionPreventiva: string;
+    } {
   const q = normalize(reportText);
-  let categoria: IncidentCategory = 'otro';
   let tipoIncidencia = 'Incidencia vial reportada';
   let nivelRiesgo: 'alto' | 'medio' | 'bajo' = 'medio';
   let accionPreventiva =
     'Disminuya su velocidad, encienda intermitentes y mantenga distancia segura.';
 
-  if (q.includes('neblina') || q.includes('niebla')) {
-    categoria = 'neblina';
+  if (q.includes('neblina') || q.includes('niebla') || q.includes('lluvia')) {
     tipoIncidencia = 'Neblina o baja visibilidad en ruta';
     nivelRiesgo = 'alto';
     accionPreventiva =
       'Use luces bajas y faros de niebla, baje a 40 km/h o espere en el parador seguro de Esperanza.';
-  } else if (q.includes('lluvia') || q.includes('granizo') || q.includes('viento')) {
-    categoria = 'clima';
-    tipoIncidencia = 'Lluvia intensa o pavimento resbaloso';
-    nivelRiesgo = 'medio';
-    accionPreventiva = 'Aumente su distancia de frenado y evite maniobras bruscas.';
-  } else if (q.includes('choque') || q.includes('accidente') || q.includes('volcadura')) {
-    categoria = 'accidente';
-    tipoIncidencia = 'Accidente vial en carretera';
+  } else if (q.includes('choque') || q.includes('accidente') || q.includes('deslave') || q.includes('bloqueo')) {
+    tipoIncidencia = 'Accidente o cierre parcial de carretera';
     nivelRiesgo = 'alto';
     accionPreventiva =
       'Deténgase en zona segura y llame al 074 (CAPUFE) o al 911 antes de continuar.';
-  } else if (q.includes('bloqueo') || q.includes('cierre') || q.includes('deslave')) {
-    categoria = 'bloqueo';
-    tipoIncidencia = 'Bloqueo o cierre parcial de vía';
-    nivelRiesgo = 'alto';
-    accionPreventiva = 'Busque resguardo en caseta o parador seguro y consulte rutas alternas.';
-  } else if (q.includes('asalto') || q.includes('seguridad') || q.includes('sospech')) {
-    categoria = 'seguridad';
-    tipoIncidencia = 'Alerta de seguridad en tramo';
-    nivelRiesgo = 'alto';
-    accionPreventiva = 'Evite detenerse en zonas oscuras y reporte de inmediato al 911.';
-  } else if (q.includes('obra') || q.includes('bache') || q.includes('trafico') || q.includes('carril')) {
-    categoria = 'obra';
+  } else if (q.includes('obra') || q.includes('bache') || q.includes('trafico')) {
     tipoIncidencia = 'Obra vial o tránsito lento';
     nivelRiesgo = 'medio';
     accionPreventiva = 'Incorpórese con anticipación al carril libre y considere 15 minutos extra.';
-  } else if (q.includes('libre') || q.includes('despejado') || q.includes('fluido')) {
-    categoria = 'otro';
-    tipoIncidencia = 'Tránsito fluido / aviso informativo';
-    nivelRiesgo = 'bajo';
-    accionPreventiva = 'Mantenga velocidad moderada y respete señalamientos.';
   }
 
   let tramo = 'Corredor Puebla–Orizaba';
@@ -245,7 +227,7 @@ function buildLocalIncidentSummary(reportText: string): {
   else if (q.includes('orizaba')) tramo = 'Orizaba (km 145)';
   else if (q.includes('puebla')) tramo = 'Salida Puebla (km 0–15)';
 
-  return { categoria, tipoIncidencia, tramo, nivelRiesgo, accionPreventiva };
+  return { tipoIncidencia, tramo, nivelRiesgo, accionPreventiva };
 }
 
 export const geminiService = {
@@ -368,7 +350,7 @@ Entrega:
     }
 
     const prompt = `Resume este reporte vial del corredor Puebla–Orizaba estrictamente en JSON válido con las llaves exactas:
-{"categoria": "neblina" | "accidente" | "obra" | "bloqueo" | "seguridad" | "clima" | "otro", "tipoIncidencia": string, "tramo": string, "nivelRiesgo": "alto" | "medio" | "bajo", "accionPreventiva": string}
+{"tipoIncidencia": string, "tramo": string, "nivelRiesgo": "alto" | "medio" | "bajo", "accionPreventiva": string}
 No incluyas texto fuera del JSON. Reporte: "${reportText}"`;
 
     const aiText = await callGemini(prompt);
@@ -377,14 +359,12 @@ No incluyas texto fuera del JSON. Reporte: "${reportText}"`;
         const jsonMatch = aiText.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
           const parsed = JSON.parse(jsonMatch[0]) as {
-            categoria?: IncidentCategory;
             tipoIncidencia?: string;
             tramo?: string;
             nivelRiesgo?: 'alto' | 'medio' | 'bajo';
             accionPreventiva?: string;
           };
           const structured = {
-            categoria: parsed.categoria || localStructured.categoria,
             tipoIncidencia: parsed.tipoIncidencia || localStructured.tipoIncidencia,
             tramo: parsed.tramo || localStructured.tramo,
             nivelRiesgo:

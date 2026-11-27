@@ -153,21 +153,17 @@ export const CORRIDOR_POIS: CorridorPOI[] = [
 export const INITIAL_ROAD_INCIDENTS: RoadIncident[] = [
   {
     id: 'inc-maltrata-neblina',
-    categoria: 'neblina',
     tipoIncidencia: 'Neblina densa en descenso',
     tramo: 'Cumbres de Maltrata (km 112)',
     nivelRiesgo: 'alto',
     accionPreventiva:
-      'Reduzca velocidad a 40 km/h, encienda luces bajas y manténgase en su carril derecho.',
+      'Reduzca velocidad a 40 km/h, encienda luces preventivas y manténgase en su carril derecho.',
     lat: 18.8286,
     lng: -97.2783,
-    reportadoHace: 'Vigente hoy',
-    createdAt: new Date(Date.now() - 18 * 60 * 1000).toISOString(),
-    estado: 'activo',
+    reportadoHace: 'Hace 12 min',
   },
   {
     id: 'inc-amozoc-obra',
-    categoria: 'obra',
     tipoIncidencia: 'Obra vial / reducción de carril',
     tramo: 'Tramo Amozoc–Acatzingo (km 34)',
     nivelRiesgo: 'medio',
@@ -175,9 +171,7 @@ export const INITIAL_ROAD_INCIDENTS: RoadIncident[] = [
       'Circule con precaución por carril izquierdo; tránsito lento estimado de 8 minutos.',
     lat: 19.0185,
     lng: -97.9212,
-    reportadoHace: 'Vigente hoy',
-    createdAt: new Date(Date.now() - 45 * 60 * 1000).toISOString(),
-    estado: 'activo',
+    reportadoHace: 'Hace 35 min',
   },
 ];
 

@@ -6,24 +6,20 @@ import {
 } from '../data/corridorPueblaOrizaba';
 import { EMERGENCY_CHANNELS, SAFETY_PROTOCOLS } from '../data/auxilioSeed';
 import { EVENTOS_SEED } from '../data/eventosSeed';
-import { EMERGENCY_MANUALS, SAFE_PLACES_SEED } from '../data/manualesSeed';
 import { TRAMITES_SEED } from '../data/tramitesSeed';
 import {
   AccessibilitySettings,
   CommunityEvent,
   EmergencyChannel,
-  EmergencyManual,
   OfflineQueueItem,
   RoadIncident,
-  RouteSafetyVote,
-  SafePlace,
   SafetyProtocol,
   Tramite,
   UserProfile,
 } from '../types';
 
 const DB_NAME = 'rutacontigo_db';
-const DB_VERSION = 2;
+const DB_VERSION = 1;
 const LS_PREFIX = 'rutacontigo_v1_';
 
 export const DEFAULT_ACCESSIBILITY: AccessibilitySettings = {
@@ -48,7 +44,6 @@ const KEYS = {
   USER_PROFILE: `${LS_PREFIX}user_profile`,
   OFFLINE_QUEUE: `${LS_PREFIX}offline_queue`,
   INCIDENTS: `${LS_PREFIX}road_incidents`,
-  SAFETY_VOTES: `${LS_PREFIX}safety_votes`,
 };
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
@@ -71,9 +66,6 @@ function getDb(): Promise<IDBPDatabase> | null {
         }
         if (!db.objectStoreNames.contains('auxilio_protocolos_cache')) {
           db.createObjectStore('auxilio_protocolos_cache', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('manuales_cache')) {
-          db.createObjectStore('manuales_cache', { keyPath: 'id' });
         }
         if (!db.objectStoreNames.contains('offline_queue')) {
           db.createObjectStore('offline_queue', { keyPath: 'id' });
@@ -151,21 +143,6 @@ export const storageService = {
         }
         await tx.done;
       }
-
-      if (db.objectStoreNames.contains('manuales_cache')) {
-        const manualsCount = await db.count('manuales_cache');
-        if (manualsCount === 0) {
-          const tx = db.transaction('manuales_cache', 'readwrite');
-          for (const manual of EMERGENCY_MANUALS) {
-            await tx.store.put(manual);
-          }
-          await tx.store.put({
-            id: 'safe_places_list',
-            items: SAFE_PLACES_SEED,
-          });
-          await tx.done;
-        }
-      }
     } catch {
       // Fallback transparente a datos semilla en memoria si IndexedDB falla
     }
@@ -222,35 +199,6 @@ export const storageService = {
     }
   },
 
-  async getEmergencyManuals(): Promise<EmergencyManual[]> {
-    try {
-      const db = await getDb();
-      if (!db || !db.objectStoreNames.contains('manuales_cache')) return EMERGENCY_MANUALS;
-      const all = (await db.getAll('manuales_cache')) as Array<
-        EmergencyManual | { id: string }
-      >;
-      const manuals = all.filter(
-        (entry): entry is EmergencyManual => entry.id !== 'safe_places_list' && 'pasos' in entry,
-      );
-      return manuals.length > 0 ? manuals : EMERGENCY_MANUALS;
-    } catch {
-      return EMERGENCY_MANUALS;
-    }
-  },
-
-  async getSafePlaces(): Promise<SafePlace[]> {
-    try {
-      const db = await getDb();
-      if (!db || !db.objectStoreNames.contains('manuales_cache')) return SAFE_PLACES_SEED;
-      const entry = (await db.get('manuales_cache', 'safe_places_list')) as
-        | { id: string; items: SafePlace[] }
-        | undefined;
-      return entry?.items?.length ? entry.items : SAFE_PLACES_SEED;
-    } catch {
-      return SAFE_PLACES_SEED;
-    }
-  },
-
   async getOfflineQueue(): Promise<OfflineQueueItem[]> {
     try {
       const db = await getDb();
@@ -279,36 +227,6 @@ export const storageService = {
     } catch {
       // Ya persistido en localStorage
     }
-  },
-
-  async pruneOldSyncedQueueItems(maxSyncedToKeep = 15): Promise<number> {
-    const all = await this.getOfflineQueue();
-    const pendingOrSyncing = all.filter((q) => q.status !== 'synced');
-    const synced = all
-      .filter((q) => q.status === 'synced')
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-    if (synced.length <= maxSyncedToKeep) return 0;
-
-    const toKeep = synced.slice(0, maxSyncedToKeep);
-    const toRemove = synced.slice(maxSyncedToKeep);
-    const next = [...pendingOrSyncing, ...toKeep];
-    writeLocalJson(KEYS.OFFLINE_QUEUE, next);
-
-    try {
-      const db = await getDb();
-      if (db) {
-        const tx = db.transaction('offline_queue', 'readwrite');
-        for (const item of toRemove) {
-          await tx.store.delete(item.id);
-        }
-        await tx.done;
-      }
-    } catch {
-      // Ignorar si falla IDB
-    }
-
-    return toRemove.length;
   },
 
   async clearSyncedQueueItems(): Promise<void> {
@@ -358,67 +276,13 @@ export const storageService = {
   },
 
   getRoadIncidents(): RoadIncident[] {
-    const saved = readLocalJson<RoadIncident[]>(KEYS.INCIDENTS, INITIAL_ROAD_INCIDENTS);
-    return saved.map((inc) => ({
-      ...inc,
-      categoria: inc.categoria ?? 'otro',
-      createdAt: inc.createdAt ?? new Date().toISOString(),
-      estado: inc.estado ?? 'activo',
-    }));
+    return readLocalJson<RoadIncident[]>(KEYS.INCIDENTS, INITIAL_ROAD_INCIDENTS);
   },
 
   saveRoadIncident(incident: RoadIncident): RoadIncident[] {
-    const current = this.getRoadIncidents();
-    const updated = [incident, ...current.filter((x) => x.id !== incident.id)];
+    const current = readLocalJson<RoadIncident[]>(KEYS.INCIDENTS, INITIAL_ROAD_INCIDENTS);
+    const updated = [incident, ...current];
     writeLocalJson(KEYS.INCIDENTS, updated);
-    return updated;
-  },
-
-  resolveRoadIncident(id: string): RoadIncident[] {
-    const current = this.getRoadIncidents();
-    const updated = current.map((inc) =>
-      inc.id === id ? { ...inc, estado: 'resuelto' as const } : inc,
-    );
-    writeLocalJson(KEYS.INCIDENTS, updated);
-    return updated;
-  },
-
-  deleteRoadIncident(id: string): RoadIncident[] {
-    const current = this.getRoadIncidents();
-    const updated = current.filter((inc) => inc.id !== id);
-    writeLocalJson(KEYS.INCIDENTS, updated);
-    return updated;
-  },
-
-  pruneExpiredIncidents(maxAgeHours = 24): number {
-    const current = this.getRoadIncidents();
-    const cutoff = Date.now() - maxAgeHours * 60 * 60 * 1000;
-    const filtered = current.filter((inc) => {
-      if (inc.id.startsWith('inc-maltrata') || inc.id.startsWith('inc-amozoc')) {
-        return inc.estado !== 'resuelto';
-      }
-      const ts = new Date(inc.createdAt).getTime();
-      if (inc.estado === 'resuelto' && !Number.isNaN(ts) && ts < cutoff) {
-        return false;
-      }
-      return true;
-    });
-
-    const removed = current.length - filtered.length;
-    if (removed > 0) {
-      writeLocalJson(KEYS.INCIDENTS, filtered);
-    }
-    return removed;
-  },
-
-  getSafetyVotes(): RouteSafetyVote[] {
-    return readLocalJson<RouteSafetyVote[]>(KEYS.SAFETY_VOTES, []);
-  },
-
-  saveSafetyVote(vote: RouteSafetyVote): RouteSafetyVote[] {
-    const current = this.getSafetyVotes();
-    const updated = [vote, ...current].slice(0, 30);
-    writeLocalJson(KEYS.SAFETY_VOTES, updated);
     return updated;
   },
 
