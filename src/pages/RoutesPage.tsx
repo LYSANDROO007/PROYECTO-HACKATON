@@ -1,20 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronRight,
   Compass,
+  ExternalLink,
   MapPin,
   MessageSquarePlus,
+  Mic,
+  MicOff,
   Navigation,
   Search,
+  Trash2,
   Volume2,
   X,
 } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { AccessibleButton } from '../components/common/AccessibleButton';
 import { Card } from '../components/common/Card';
 import { CorridorMap } from '../components/maps/CorridorMap';
-import { VoiceButton } from '../components/voice/VoiceButton';
+import { SafetyTrafficLight } from '../components/maps/SafetyTrafficLight';
 import { useAppContext } from '../context/AppContext';
 import {
   CORRIDOR_NODES,
@@ -25,27 +31,101 @@ import { useConnectivity } from '../hooks/useConnectivity';
 import { useOfflineQueue } from '../hooks/useOfflineQueue';
 import { geminiService } from '../services/geminiService';
 import { geoService, GeoPositionState } from '../services/geoService';
-import { speechService } from '../services/speechService';
+import { speechService, VoiceCaptureState } from '../services/speechService';
+import { buildGoogleMapsUrl } from '../utils/navigationHelper';
+import { INCIDENT_CATEGORY_META } from '../utils/routeSafety';
 
 export const RoutesPage: React.FC = () => {
-  const { openVoiceModal, roadIncidents, addRoadIncident, pushToast, userProfile } =
-    useAppContext();
+  const [searchParams] = useSearchParams();
+  const {
+    roadIncidents,
+    addRoadIncident,
+    resolveRoadIncident,
+    deleteRoadIncident,
+    routeNavigationIntent,
+    setRouteNavigationIntent,
+    pushToast,
+    userProfile,
+  } = useAppContext();
   const { isOnline } = useConnectivity();
   const { accessibility } = useAccessibility();
   const { enqueueOfflineTask } = useOfflineQueue();
 
   const [isNavigating, setIsNavigating] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedNodeId, setSelectedNodeId] = useState('orizaba');
+  const [selectedNodeId, setSelectedNodeId] = useState(
+    searchParams.get('destino') || 'orizaba',
+  );
+  const [customDestination, setCustomDestination] = useState<{
+    name: string;
+    address: string;
+    lat: number;
+    lng: number;
+  } | null>(null);
   const [voiceGuidance, setVoiceGuidance] = useState(true);
-  const [stepIndex, setStepIndex] = useState(3); // Inicia en tramo crítico Esperanza -> Maltrata
+  const [stepIndex, setStepIndex] = useState(3);
   const [alertDismissed, setAlertDismissed] = useState(false);
   const [showReportBox, setShowReportBox] = useState(false);
   const [reportText, setReportText] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
+
+  // Estado robusto de captura de voz directo en Rutas Seguras (bug fix)
+  const [voiceState, setVoiceState] = useState<VoiceCaptureState>('idle');
+  const [voiceFeedback, setVoiceFeedback] = useState('');
+  const [voiceTarget, setVoiceTarget] = useState<'search' | 'report'>('search');
+  const stopVoiceRef = useRef<(() => void) | null>(null);
+  const isMountedRef = useRef(true);
+
   const [geoPos, setGeoPos] = useState<GeoPositionState>(() =>
     geoService.getSimulatedPosition(3),
   );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      stopVoiceRef.current?.();
+      speechService.stopActiveRecognition();
+      speechService.stopSpeaking();
+    };
+  }, []);
+
+  useEffect(() => {
+    const destParam = searchParams.get('destino');
+    if (destParam && CORRIDOR_NODES.some((n) => n.id === destParam)) {
+      setSelectedNodeId(destParam);
+    }
+  }, [searchParams]);
+
+  // Recepción automática de intención de ruta desde Eventos, Trámites o Manuales
+  useEffect(() => {
+    if (!routeNavigationIntent) return;
+    setCustomDestination({
+      name: routeNavigationIntent.destinationName,
+      address: routeNavigationIntent.destinationAddress,
+      lat: routeNavigationIntent.lat,
+      lng: routeNavigationIntent.lng,
+    });
+    if (routeNavigationIntent.nodeId) {
+      setSelectedNodeId(routeNavigationIntent.nodeId);
+    }
+    if (routeNavigationIntent.autoStart) {
+      setIsNavigating(true);
+      setAlertDismissed(false);
+      if (voiceGuidance) {
+        speechService.speakText(
+          `Iniciando navegación hacia ${routeNavigationIntent.destinationName}. ${routeNavigationIntent.destinationAddress}.`,
+          accessibility.speechRate,
+        );
+      }
+    }
+    setRouteNavigationIntent(null);
+  }, [
+    routeNavigationIntent,
+    setRouteNavigationIntent,
+    voiceGuidance,
+    accessibility.speechRate,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -57,6 +137,8 @@ export const RoutesPage: React.FC = () => {
       active = false;
     };
   }, [accessibility.useSimulatedGps]);
+
+  const activeIncidents = roadIncidents.filter((inc) => inc.estado !== 'resuelto');
 
   const filteredNodes = CORRIDOR_NODES.filter((node) =>
     node.nombre.toLowerCase().includes(searchQuery.trim().toLowerCase()),
@@ -70,10 +152,83 @@ export const RoutesPage: React.FC = () => {
     NAVIGATION_STEPS_PUEBLA_ORIZABA[stepIndex] || NAVIGATION_STEPS_PUEBLA_ORIZABA[3];
 
   const criticalIncident =
-    roadIncidents.find((i) => i.nivelRiesgo === 'alto') || roadIncidents[0];
+    activeIncidents.find((i) => i.nivelRiesgo === 'alto') || activeIncidents[0];
+
+  const handleVoiceCapture = async (target: 'search' | 'report') => {
+    if (voiceState === 'listening' || voiceState === 'requesting_permission') {
+      stopVoiceRef.current?.();
+      setVoiceState('idle');
+      return;
+    }
+
+    setVoiceTarget(target);
+    setVoiceFeedback('');
+
+    const stopFn = await speechService.startListening({
+      onStateChange: (nextState) => {
+        if (isMountedRef.current) setVoiceState(nextState);
+      },
+      onTranscript: (text, isFinal) => {
+        if (!isMountedRef.current) return;
+        if (target === 'report') {
+          setShowReportBox(true);
+          setReportText(text);
+          if (isFinal) {
+            setVoiceFeedback('Texto dictado listo; revisa y presiona Enviar reporte.');
+          }
+        } else {
+          setSearchQuery(text);
+          const norm = text
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+          const matchedNode = CORRIDOR_NODES.find((n) =>
+            norm.includes(
+              n.id.toLowerCase(),
+            ),
+          );
+          if (matchedNode) {
+            setSelectedNodeId(matchedNode.id);
+            setCustomDestination(null);
+            if (isFinal) {
+              setVoiceFeedback(`Destino seleccionado: ${matchedNode.nombre}`);
+              speechService.speakText(
+                `Destino fijado en ${matchedNode.nombre}.`,
+                accessibility.speechRate,
+              );
+            }
+          } else if (
+            isFinal &&
+            (norm.includes('neblina') ||
+              norm.includes('choque') ||
+              norm.includes('obra') ||
+              norm.includes('bloqueo') ||
+              norm.includes('report'))
+          ) {
+            setShowReportBox(true);
+            setReportText(text);
+            setVoiceFeedback('Detecté un reporte vial. Confirma enviarlo abajo.');
+          }
+        }
+      },
+      onError: (friendly) => {
+        if (isMountedRef.current) {
+          setVoiceFeedback(friendly);
+        }
+      },
+      onEnd: () => {
+        if (isMountedRef.current) {
+          setVoiceState((prev) => (prev === 'error' ? 'error' : 'idle'));
+        }
+      },
+    });
+
+    stopVoiceRef.current = stopFn;
+  };
 
   const handleSpeakPlan = () => {
-    const text = `Tu ruta directa hacia ${selectedNode.nombre}, kilómetro ${selectedNode.km}, toma aproximadamente ${selectedNode.tiempoMinDesdePuebla} minutos desde Puebla. Atención: hay alerta por ${criticalIncident?.tipoIncidencia || 'neblina en Cumbres de Maltrata'}.`;
+    const destName = customDestination?.name || selectedNode.nombre;
+    const text = `Tu ruta directa hacia ${destName} toma aproximadamente ${selectedNode.tiempoMinDesdePuebla || 20} minutos. ${criticalIncident ? `Atención: hay alerta por ${criticalIncident.tipoIncidencia} en ${criticalIncident.tramo}.` : 'Sin alertas críticas activas.'}`;
     speechService.speakText(text, accessibility.speechRate);
   };
 
@@ -81,8 +236,9 @@ export const RoutesPage: React.FC = () => {
     setIsNavigating(true);
     setAlertDismissed(false);
     if (voiceGuidance) {
+      const destLabel = customDestination?.name || selectedNode.nombre;
       speechService.speakText(
-        `Iniciando ruta Puebla a Orizaba. ${currentStep.indicacion} Alerta preventiva: ${criticalIncident?.tipoIncidencia ?? 'maneje con precaución'}.`,
+        `Iniciando ruta hacia ${destLabel}. ${currentStep.indicacion}`,
         accessibility.speechRate,
       );
     }
@@ -125,10 +281,13 @@ export const RoutesPage: React.FC = () => {
       if (structured) {
         addRoadIncident({
           id: `inc-${Date.now()}`,
+          categoria: structured.categoria ?? 'otro',
           ...structured,
           lat: geoPos.lat,
           lng: geoPos.lng,
-          reportadoHace: isOnline ? 'Reportado ahora' : 'Guardado offline',
+          reportadoHace: isOnline ? 'Hace un momento' : 'Guardado offline',
+          createdAt: new Date().toISOString(),
+          estado: 'activo',
         });
       }
 
@@ -139,7 +298,7 @@ export const RoutesPage: React.FC = () => {
           'warning',
         );
       } else {
-        pushToast('Incidencia vial resumida y publicada en el corredor.', 'success');
+        pushToast('Incidencia vial agregada al mapa y semáforo actualizado.', 'success');
       }
 
       if (voiceGuidance) {
@@ -153,15 +312,105 @@ export const RoutesPage: React.FC = () => {
     }
   };
 
+  const renderIncidentsManager = () => (
+    <Card className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-extrabold text-brand-purple dark:text-pink-300">
+          Reportes activos en ruta ({activeIncidents.length})
+        </h3>
+        <span className="text-[11px] font-semibold text-ink-secondary dark:text-ink-dark-secondary">
+          Toca resolver si ya pasó
+        </span>
+      </div>
+
+      {activeIncidents.length === 0 ? (
+        <p className="rounded-2xl bg-emerald-50 p-3 text-xs font-bold text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200">
+          No hay incidencias activas en este momento. El camino se muestra despejado.
+        </p>
+      ) : (
+        <ul className="space-y-2.5">
+          {activeIncidents.map((inc) => {
+            const meta = INCIDENT_CATEGORY_META[inc.categoria] ?? INCIDENT_CATEGORY_META.otro;
+            const badgeColor =
+              inc.nivelRiesgo === 'alto'
+                ? 'bg-red-600 text-white'
+                : inc.nivelRiesgo === 'medio'
+                  ? 'bg-amber-400 text-ink-primary'
+                  : 'bg-emerald-600 text-white';
+            return (
+              <li
+                key={inc.id}
+                className="rounded-2xl border border-purple-100 bg-surface-light p-3 text-xs dark:border-surface-dark-border dark:bg-surface-dark"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${badgeColor}`}
+                    >
+                      <span aria-hidden="true">{meta.emoji}</span>
+                      {meta.label}
+                    </span>
+                    <span className="text-[11px] text-ink-secondary dark:text-ink-dark-secondary">
+                      {inc.reportadoHace}
+                    </span>
+                  </div>
+                </div>
+                <p className="mt-1.5 font-extrabold">
+                  {inc.tramo}: {inc.tipoIncidencia}
+                </p>
+                <p className="mt-0.5 text-ink-secondary dark:text-ink-dark-secondary">
+                  {inc.accionPreventiva}
+                </p>
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => resolveRoadIncident(inc.id)}
+                    className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-full bg-emerald-600 px-3 font-bold text-white hover:bg-emerald-700"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    Marcar resuelto
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteRoadIncident(inc.id)}
+                    aria-label={`Eliminar reporte ${inc.tipoIncidencia}`}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-full border border-purple-200 px-3 font-bold text-ink-secondary hover:bg-red-50 hover:text-red-700 dark:border-surface-dark-border dark:text-ink-dark-secondary"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Eliminar
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
+  );
+
   // ESTADO 2: Vista de Navegación Activa
   if (isNavigating) {
+    const destPin = customDestination
+      ? {
+          lat: customDestination.lat,
+          lng: customDestination.lng,
+          name: customDestination.name,
+        }
+      : {
+          lat: selectedNode.lat,
+          lng: selectedNode.lng,
+          name: selectedNode.nombre,
+        };
+
     return (
       <div className="flex flex-col gap-3 px-4 pb-6 pt-3">
         {/* Badges flotantes superiores */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="rc-brand-gradient inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-extrabold text-white shadow">
             <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-            Ruta Puebla - Orizaba (Activa)
+            {customDestination
+              ? `Hacia: ${customDestination.name}`
+              : 'Ruta Puebla - Orizaba (Activa)'}
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold ${
@@ -174,6 +423,9 @@ export const RoutesPage: React.FC = () => {
             {isOnline ? 'GPS Activo en línea' : 'Modo Offline: GPS Satelital'}
           </span>
         </div>
+
+        {/* Semáforo permanente compacto */}
+        <SafetyTrafficLight compact />
 
         {/* Tarjeta flotante de alerta vial descartable */}
         {!alertDismissed && criticalIncident && (
@@ -199,20 +451,22 @@ export const RoutesPage: React.FC = () => {
           </Card>
         )}
 
-        {/* Mapa interactivo o esquema offline */}
         <CorridorMap
           isOnline={isOnline}
           userLat={geoPos.lat}
           userLng={geoPos.lng}
           selectedNodeId={selectedNodeId}
-          incidents={roadIncidents}
+          destinationPin={destPin}
+          incidents={activeIncidents}
           onSelectNode={setSelectedNodeId}
+          onResolveIncident={resolveRoadIncident}
+          onDeleteIncident={deleteRoadIncident}
         />
 
         {/* Panel inferior de navegación */}
         <Card className="space-y-3">
           <div className="flex items-center justify-between text-xs font-bold text-brand-purple dark:text-pink-300">
-            <span>{currentStep.tramo}</span>
+            <span>{customDestination ? customDestination.address : currentStep.tramo}</span>
             <span>{currentStep.tiempoRestanteMin} min restantes</span>
           </div>
 
@@ -247,6 +501,18 @@ export const RoutesPage: React.FC = () => {
             REPRODUCIR ALERTA POR VOZ
           </AccessibleButton>
 
+          {isOnline && (
+            <a
+              href={buildGoogleMapsUrl(destPin.lat, destPin.lng, destPin.name)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full border border-purple-200 text-xs font-bold text-brand-purple hover:bg-purple-50 dark:border-surface-dark-border dark:text-pink-200"
+            >
+              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              Abrir también en Google Maps del dispositivo
+            </a>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             <AccessibleButton
               variant="outline-magenta"
@@ -272,7 +538,7 @@ export const RoutesPage: React.FC = () => {
               className="space-y-2.5 rounded-2xl bg-surface-light p-3 dark:bg-surface-dark"
             >
               <label htmlFor="road-report-input" className="block text-xs font-bold">
-                Describe qué ocurre en la carretera (por texto o usando el asistente de voz):
+                Describe qué ocurre en la carretera (escribe o dicta con el micrófono):
               </label>
               <textarea
                 id="road-report-input"
@@ -282,6 +548,11 @@ export const RoutesPage: React.FC = () => {
                 placeholder="Ej. Neblina cerrada pasando Esperanza hacia Maltrata"
                 className="w-full rounded-xl border border-purple-200 bg-white p-2.5 text-sm dark:border-surface-dark-border dark:bg-surface-dark-card dark:text-white"
               />
+              {voiceTarget === 'report' && voiceFeedback && (
+                <p className="text-xs font-semibold text-alert-warn-text dark:text-amber-300">
+                  {voiceFeedback}
+                </p>
+              )}
               <div className="flex gap-2">
                 <AccessibleButton
                   type="submit"
@@ -291,15 +562,28 @@ export const RoutesPage: React.FC = () => {
                 >
                   {submittingReport ? 'Procesando...' : 'Enviar reporte'}
                 </AccessibleButton>
-                <VoiceButton
-                  size="sm"
-                  onClick={() => openVoiceModal('Reportar incidencia en carretera: ')}
-                  ariaLabel="Reportar incidencia por voz"
-                />
+                <button
+                  type="button"
+                  onClick={() => void handleVoiceCapture('report')}
+                  aria-label="Dictar incidencia vial por micrófono"
+                  className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full shadow-md ${
+                    voiceState === 'listening' && voiceTarget === 'report'
+                      ? 'bg-brand-orange text-ink-primary animate-pulse'
+                      : 'bg-brand-magenta text-white'
+                  }`}
+                >
+                  {voiceState === 'listening' && voiceTarget === 'report' ? (
+                    <MicOff className="h-5 w-5" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-5 w-5" aria-hidden="true" />
+                  )}
+                </button>
               </div>
             </form>
           )}
         </Card>
+
+        {renderIncidentsManager()}
       </div>
     );
   }
@@ -307,7 +591,6 @@ export const RoutesPage: React.FC = () => {
   // ESTADO 1: Vista de Planeación ("Tu Ruta Directa")
   return (
     <div className="flex flex-col gap-4 pb-6">
-      {/* Header morado-magenta con micrófono, avatar y buscador pill */}
       <header className="rc-brand-gradient rounded-b-[2.25rem] px-4 pb-6 pt-4 text-white shadow-lg">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -322,11 +605,43 @@ export const RoutesPage: React.FC = () => {
               <p className="text-[11px] text-pink-100">{geoPos.label}</p>
             </div>
           </div>
-          <VoiceButton
-            onClick={() => openVoiceModal()}
-            ariaLabel="Dictar destino por voz"
-          />
+
+          <button
+            type="button"
+            onClick={() => void handleVoiceCapture('search')}
+            aria-label={
+              voiceState === 'listening' && voiceTarget === 'search'
+                ? 'Detener micrófono'
+                : 'Hablar para elegir destino o reportar incidencia'
+            }
+            className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full shadow-md transition-transform ${
+              voiceState === 'listening' && voiceTarget === 'search'
+                ? 'scale-105 bg-brand-orange text-ink-primary animate-pulse'
+                : 'bg-white text-brand-purple hover:scale-105'
+            }`}
+          >
+            {voiceState === 'listening' && voiceTarget === 'search' ? (
+              <MicOff className="h-6 w-6" aria-hidden="true" />
+            ) : (
+              <Mic className="h-6 w-6" aria-hidden="true" />
+            )}
+          </button>
         </div>
+
+        {/* Estado visible del micrófono cuando está activo o con aviso */}
+        {(voiceState !== 'idle' || (voiceTarget === 'search' && voiceFeedback)) && (
+          <div
+            role="status"
+            className="mb-3 rounded-2xl bg-black/25 px-3 py-2 text-xs font-semibold text-white"
+          >
+            {voiceState === 'requesting_permission' && 'Solicitando permiso de micrófono...'}
+            {voiceState === 'listening' &&
+              'Te escucho... Di por ejemplo "Orizaba", "Esperanza" o "Neblina en Maltrata".'}
+            {voiceState !== 'listening' &&
+              voiceState !== 'requesting_permission' &&
+              voiceFeedback}
+          </div>
+        )}
 
         <div className="relative">
           <Search
@@ -346,15 +661,17 @@ export const RoutesPage: React.FC = () => {
           />
         </div>
 
-        {/* Localidades rápidas del corredor */}
         <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
           {filteredNodes.map((node) => (
             <button
               key={node.id}
               type="button"
-              onClick={() => setSelectedNodeId(node.id)}
+              onClick={() => {
+                setSelectedNodeId(node.id);
+                setCustomDestination(null);
+              }}
               className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${
-                selectedNodeId === node.id
+                selectedNodeId === node.id && !customDestination
                   ? 'bg-brand-orange text-ink-primary shadow'
                   : 'bg-white/20 text-white hover:bg-white/30'
               }`}
@@ -366,16 +683,33 @@ export const RoutesPage: React.FC = () => {
       </header>
 
       <div className="flex flex-col gap-3 px-4">
+        {/* Semáforo permanente de peligrosidad */}
+        <SafetyTrafficLight />
+
         <CorridorMap
           isOnline={isOnline}
           userLat={geoPos.lat}
           userLng={geoPos.lng}
           selectedNodeId={selectedNodeId}
-          incidents={roadIncidents}
-          onSelectNode={setSelectedNodeId}
+          destinationPin={
+            customDestination
+              ? {
+                  lat: customDestination.lat,
+                  lng: customDestination.lng,
+                  name: customDestination.name,
+                }
+              : null
+          }
+          incidents={activeIncidents}
+          onSelectNode={(id) => {
+            setSelectedNodeId(id);
+            setCustomDestination(null);
+          }}
+          onResolveIncident={resolveRoadIncident}
+          onDeleteIncident={deleteRoadIncident}
         />
 
-        {/* Cinta de estado sobre el panel inferior */}
+        {/* Cinta de estado */}
         <div
           className={`flex items-center justify-between rounded-2xl px-4 py-2 text-xs font-bold ${
             isOnline
@@ -383,8 +717,8 @@ export const RoutesPage: React.FC = () => {
               : 'bg-amber-100 text-amber-950 dark:bg-purple-950 dark:text-amber-200'
           }`}
         >
-          <span>{isOnline ? 'En línea · Mapa en tiempo real' : 'Modo sin conexión activo'}</span>
-          <span>{roadIncidents.length} alertas activas</span>
+          <span>{isOnline ? 'En línea · Mapa interactivo activo' : 'Modo sin conexión activo'}</span>
+          <span>{activeIncidents.length} alertas vigentes</span>
         </div>
 
         {/* Bottom sheet flotante "Tu Ruta Directa" */}
@@ -397,7 +731,7 @@ export const RoutesPage: React.FC = () => {
               </span>
               <h2 className="mt-0.5 text-xl font-extrabold">Tu Ruta Directa</h2>
               <p className="mt-1 text-sm font-semibold text-ink-secondary dark:text-ink-dark-secondary">
-                Destino: {selectedNode.nombre} ·{' '}
+                Destino: {customDestination?.name || selectedNode.nombre} ·{' '}
                 {selectedNode.tiempoMinDesdePuebla || 15} min estimados ({selectedNode.km} km)
               </p>
             </div>
@@ -421,7 +755,6 @@ export const RoutesPage: React.FC = () => {
             />
           </label>
 
-          {/* Alerta resumida */}
           {criticalIncident && (
             <div className="flex items-start gap-2 rounded-2xl border border-red-200 bg-alert-critical-bg p-3 text-xs font-semibold text-alert-critical-text dark:border-red-700 dark:bg-[#331018] dark:text-red-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -431,16 +764,10 @@ export const RoutesPage: React.FC = () => {
             </div>
           )}
 
-          <div className="flex gap-2.5">
-            <AccessibleButton
-              variant="orange"
-              fullWidth
-              onClick={handleStartNavigation}
-            >
-              INICIAR RUTA
-              <ChevronRight className="h-5 w-5" aria-hidden="true" />
-            </AccessibleButton>
-          </div>
+          <AccessibleButton variant="orange" fullWidth onClick={handleStartNavigation}>
+            INICIAR RUTA
+            <ChevronRight className="h-5 w-5" aria-hidden="true" />
+          </AccessibleButton>
 
           <button
             type="button"
@@ -459,14 +786,28 @@ export const RoutesPage: React.FC = () => {
               <label htmlFor="plan-report-input" className="block text-xs font-bold">
                 Describe la situación en carretera:
               </label>
-              <input
-                id="plan-report-input"
-                type="text"
-                value={reportText}
-                onChange={(e) => setReportText(e.target.value)}
-                placeholder="Ej. Hay obra vial pasando Acatzingo"
-                className="min-h-[44px] w-full rounded-xl border border-purple-200 bg-white px-3 text-sm dark:border-surface-dark-border dark:bg-surface-dark-card dark:text-white"
-              />
+              <div className="flex gap-2">
+                <input
+                  id="plan-report-input"
+                  type="text"
+                  value={reportText}
+                  onChange={(e) => setReportText(e.target.value)}
+                  placeholder="Ej. Hay obra vial pasando Acatzingo"
+                  className="min-h-[44px] flex-1 rounded-xl border border-purple-200 bg-white px-3 text-sm dark:border-surface-dark-border dark:bg-surface-dark-card dark:text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleVoiceCapture('report')}
+                  aria-label="Dictar reporte vial"
+                  className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+                    voiceState === 'listening' && voiceTarget === 'report'
+                      ? 'bg-brand-orange text-ink-primary animate-pulse'
+                      : 'bg-brand-magenta text-white'
+                  }`}
+                >
+                  <Mic className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
               <AccessibleButton
                 type="submit"
                 variant="purple"
@@ -478,6 +819,8 @@ export const RoutesPage: React.FC = () => {
             </form>
           )}
         </Card>
+
+        {renderIncidentsManager()}
       </div>
     </div>
   );

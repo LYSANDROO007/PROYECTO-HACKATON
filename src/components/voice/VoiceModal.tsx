@@ -15,7 +15,7 @@ import { useAccessibility } from '../../hooks/useAccessibility';
 import { useConnectivity } from '../../hooks/useConnectivity';
 import { useOfflineQueue } from '../../hooks/useOfflineQueue';
 import { geminiService } from '../../services/geminiService';
-import { speechService } from '../../services/speechService';
+import { speechService, VoiceCaptureState } from '../../services/speechService';
 import { AssistantResponse } from '../../types';
 import { AccessibleButton } from '../common/AccessibleButton';
 import { WaveformVisualizer } from './WaveformVisualizer';
@@ -34,21 +34,27 @@ const QUICK_PROMPTS = [
 export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
   asFullPage = false,
 }) => {
-  const { closeVoiceModal, voiceInitialPrompt, pushToast } = useAppContext();
+  const { closeVoiceModal, voiceInitialPrompt, voiceInitialInput, pushToast } =
+    useAppContext();
   const { isOnline } = useConnectivity();
   const { enqueueOfflineTask } = useOfflineQueue();
   const { accessibility } = useAccessibility();
   const navigate = useNavigate();
 
-  const [listening, setListening] = useState(false);
+  const [captureState, setCaptureState] = useState<VoiceCaptureState>('idle');
   const [transcript, setTranscript] = useState('');
   const [textInput, setTextInput] = useState('');
-  const [processing, setProcessing] = useState(false);
   const [sttNotice, setSttNotice] = useState('');
   const [response, setResponse] = useState<AssistantResponse | null>(null);
+
   const stopListeningRef = useRef<(() => void) | null>(null);
+  const submittedForTurnRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
 
   const sttSupported = speechService.isSttSupported();
+  const listening = captureState === 'listening';
+  const processing = captureState === 'processing';
+  const requestingPerm = captureState === 'requesting_permission';
 
   const handleQuery = useCallback(
     async (rawQuery: string) => {
@@ -57,11 +63,12 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
       setTranscript(clean);
       setTextInput('');
-      setProcessing(true);
+      setCaptureState('processing');
       setSttNotice('');
 
       try {
         const res = await geminiService.askAssistant(clean, isOnline);
+        if (!isMountedRef.current) return;
         setResponse(res);
 
         if (!isOnline) {
@@ -71,66 +78,76 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
         speechService.speakText(res.textoVoz, accessibility.speechRate);
       } finally {
-        setProcessing(false);
+        if (isMountedRef.current) {
+          setCaptureState('idle');
+        }
       }
     },
     [isOnline, enqueueOfflineTask, pushToast, accessibility.speechRate],
   );
 
   useEffect(() => {
-    if (voiceInitialPrompt) {
-      void handleQuery(voiceInitialPrompt);
-    }
-  }, [voiceInitialPrompt, handleQuery]);
-
-  useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       stopListeningRef.current?.();
+      speechService.stopActiveRecognition();
       speechService.stopSpeaking();
     };
   }, []);
 
-  const toggleMic = () => {
-    if (listening) {
+  useEffect(() => {
+    if (voiceInitialPrompt) {
+      void handleQuery(voiceInitialPrompt);
+    } else if (voiceInitialInput) {
+      setTextInput(voiceInitialInput);
+    }
+  }, [voiceInitialPrompt, voiceInitialInput, handleQuery]);
+
+  const toggleMic = async () => {
+    if (listening || requestingPerm) {
       stopListeningRef.current?.();
-      setListening(false);
+      setCaptureState('idle');
       return;
     }
 
     speechService.stopSpeaking();
     setSttNotice('');
-    setListening(true);
-    let latestText = '';
+    submittedForTurnRef.current = false;
 
-    const stopFn = speechService.startListening({
+    const stopFn = await speechService.startListening({
+      onStateChange: (nextState) => {
+        if (isMountedRef.current) {
+          setCaptureState(nextState);
+        }
+      },
       onTranscript: (text, isFinal) => {
-        latestText = text;
+        if (!isMountedRef.current) return;
         setTranscript(text);
-        if (isFinal && text.trim()) {
-          setListening(false);
+        if (isFinal && text.trim() && !submittedForTurnRef.current) {
+          submittedForTurnRef.current = true;
           void handleQuery(text);
         }
       },
       onError: (friendly) => {
+        if (!isMountedRef.current) return;
         setSttNotice(friendly);
-        setListening(false);
+        setCaptureState('error');
       },
-      onEnd: () => {
-        setListening(false);
-        if (latestText.trim() && !processing) {
-          void handleQuery(latestText);
+      onEnd: (finalText) => {
+        if (!isMountedRef.current) return;
+        if (finalText.trim() && !submittedForTurnRef.current) {
+          submittedForTurnRef.current = true;
+          void handleQuery(finalText);
         }
       },
     });
 
-    if (!stopFn) {
-      setListening(false);
-    } else {
-      stopListeningRef.current = stopFn;
-    }
+    stopListeningRef.current = stopFn;
   };
 
   const handleNavigate = (path: string) => {
+    speechService.stopActiveRecognition();
     speechService.stopSpeaking();
     if (!asFullPage) {
       closeVoiceModal();
@@ -148,7 +165,13 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
               Asistente Manos Libres
             </p>
             <h2 className="text-xl font-extrabold">
-              {listening ? 'Te estoy escuchando...' : 'Habla ahora...'}
+              {requestingPerm
+                ? 'Verificando micrófono...'
+                : listening
+                  ? 'Te estoy escuchando...'
+                  : processing
+                    ? 'Procesando consulta...'
+                    : 'Habla ahora...'}
             </h2>
           </div>
           {!asFullPage && (
@@ -166,7 +189,7 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
         <div className="my-3 flex flex-col items-center gap-3">
           <button
             type="button"
-            onClick={toggleMic}
+            onClick={() => void toggleMic()}
             aria-label={
               listening
                 ? 'Detener escucha del micrófono'
@@ -189,10 +212,12 @@ export const VoiceAssistantView: React.FC<VoiceAssistantViewProps> = ({
 
           <p className="text-center text-sm font-medium text-pink-50">
             {listening
-              ? 'Escuchando en español (es-MX). Toca el botón para terminar.'
-              : sttSupported
-                ? 'Toca el micrófono o escribe tu pregunta abajo.'
-                : 'Este navegador no admite dictado por micrófono; usa el cuadro de texto abajo.'}
+              ? 'Escuchando en español (es-MX). Toca el botón para detener.'
+              : requestingPerm
+                ? 'Autoriza el permiso de micrófono en tu navegador.'
+                : sttSupported
+                  ? 'Toca el micrófono o escribe tu pregunta abajo.'
+                  : 'Este navegador no admite dictado por micrófono; usa el cuadro de texto abajo.'}
           </p>
         </div>
       </div>

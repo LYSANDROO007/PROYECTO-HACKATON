@@ -2,11 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ChevronRight,
+  ExternalLink,
   MapPin,
+  Navigation,
   Search,
   Sparkles,
   Volume2,
 } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AccessibleButton } from '../components/common/AccessibleButton';
 import { Card } from '../components/common/Card';
 import { VoiceButton } from '../components/voice/VoiceButton';
@@ -18,20 +21,31 @@ import { useOfflineQueue } from '../hooks/useOfflineQueue';
 import { geminiService } from '../services/geminiService';
 import { speechService } from '../services/speechService';
 import { storageService } from '../services/storageService';
-import { AssistantResponse, Tramite } from '../types';
+import { AssistantResponse, Tramite, TramiteLocation } from '../types';
+import { buildGoogleMapsUrl, createNavigationIntent } from '../utils/navigationHelper';
 
 export const ProceduresPage: React.FC = () => {
-  const { openVoiceModal, pushToast } = useAppContext();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { openVoiceModal, pushToast, setRouteNavigationIntent } = useAppContext();
   const { isOnline } = useConnectivity();
   const { accessibility } = useAccessibility();
   const { enqueueOfflineTask } = useOfflineQueue();
 
   const [tramites, setTramites] = useState<Tramite[]>(TRAMITES_SEED);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(searchParams.get('q') ?? '');
   const [selectedTramite, setSelectedTramite] = useState<Tramite | null>(null);
   const [aiQuery, setAiQuery] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AssistantResponse | null>(null);
+
+  useEffect(() => {
+    const q = searchParams.get('q');
+    if (q !== null) {
+      setSearchTerm(q);
+      setSelectedTramite(null);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     void (async () => {
@@ -41,13 +55,20 @@ export const ProceduresPage: React.FC = () => {
   }, []);
 
   const filtered = tramites.filter((t) => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = searchTerm
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
     if (!q) return true;
-    return (
-      t.titulo.toLowerCase().includes(q) ||
-      t.categoria.toLowerCase().includes(q) ||
-      t.resumenCiudadano.toLowerCase().includes(q)
-    );
+
+    const words = q.split(/\s+/).filter((w) => w.length > 2);
+    const haystack = `${t.titulo} ${t.categoria} ${t.resumenCiudadano}`
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    return haystack.includes(q) || words.some((w) => haystack.includes(w));
   });
 
   const handleSpeakRequisitos = (tramite: Tramite) => {
@@ -56,6 +77,21 @@ export const ProceduresPage: React.FC = () => {
       .join('. ');
     const fullText = `${tramite.titulo}. ${tramite.resumenVoz}. Lista de requisitos: ${reqText}. Costo: ${tramite.costo}`;
     speechService.speakText(fullText, accessibility.speechRate);
+  };
+
+  const handleStartRouteToOffice = (loc: TramiteLocation) => {
+    setRouteNavigationIntent(
+      createNavigationIntent({
+        name: loc.nombre,
+        address: loc.direccion,
+        lat: loc.lat,
+        lng: loc.lng,
+        nodeId: loc.nodeId,
+        autoStart: true,
+      }),
+    );
+    pushToast(`Iniciando ruta hacia ${loc.nombre}`, 'info');
+    navigate('/rutas');
   };
 
   const handleAskSimplify = async (e: React.FormEvent) => {
@@ -167,7 +203,7 @@ export const ProceduresPage: React.FC = () => {
             </div>
           </Card>
 
-          {/* Tarjeta inferior cálida "¿Dónde realizarlo?" */}
+          {/* Tarjeta inferior cálida "¿Dónde realizarlo?" con botón Iniciar ruta en cada dirección */}
           <Card variant="warning">
             <div className="flex items-center gap-2">
               <MapPin className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -177,7 +213,7 @@ export const ProceduresPage: React.FC = () => {
               {selectedTramite.dondeRealizarlo.map((loc, idx) => (
                 <div
                   key={idx}
-                  className="rounded-2xl bg-white/80 p-3 text-ink-primary dark:bg-surface-dark-card dark:text-white"
+                  className="rounded-2xl bg-white/90 p-3.5 text-ink-primary dark:bg-surface-dark-card dark:text-white"
                 >
                   <p className="text-sm font-extrabold">{loc.nombre}</p>
                   <p className="text-xs font-bold text-brand-purple dark:text-pink-300">
@@ -187,6 +223,29 @@ export const ProceduresPage: React.FC = () => {
                   <p className="mt-0.5 text-[11px] text-ink-secondary dark:text-ink-dark-secondary">
                     Referencia: {loc.referencia}
                   </p>
+
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartRouteToOffice(loc)}
+                      className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full bg-brand-orange px-3.5 text-xs font-extrabold text-ink-primary shadow-sm hover:bg-brand-orange-hover"
+                    >
+                      <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                      Iniciar ruta
+                    </button>
+                    {isOnline && (
+                      <a
+                        href={buildGoogleMapsUrl(loc.lat, loc.lng, loc.nombre)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Abrir ${loc.nombre} en Google Maps`}
+                        className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-full border border-brand-magenta px-3 text-xs font-bold text-brand-magenta dark:text-pink-300"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        Maps
+                      </a>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

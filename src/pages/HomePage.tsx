@@ -6,6 +6,7 @@ import {
   PhoneCall,
   ShieldAlert,
   Volume2,
+  Wrench,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AccessibleButton } from '../components/common/AccessibleButton';
@@ -30,7 +31,6 @@ export const HomePage: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-5 pb-4">
-      {/* Header curvo con gradiente magenta-morado */}
       <header className="rc-brand-gradient rounded-b-[2.25rem] px-5 pb-7 pt-5 text-white shadow-lg">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -106,7 +106,6 @@ export const HomePage: React.FC = () => {
             </span>
           </div>
 
-          {/* Ilustración comunitaria limpia */}
           <div className="mb-3 flex items-center gap-3 rounded-2xl bg-surface-light p-3 dark:bg-surface-dark">
             <svg viewBox="0 0 88 64" aria-hidden="true" className="h-14 w-20 shrink-0">
               <rect x="4" y="10" width="80" height="46" rx="12" fill="#FCE7F3" />
@@ -135,7 +134,39 @@ export const HomePage: React.FC = () => {
           </AccessibleButton>
         </Card>
 
-        {/* Tarjeta 3 — Canales de Auxilio (Tarjeta naranja destacada) */}
+        {/* Acceso rápido a Manuales de Emergencia y Lugares Seguros */}
+        <Card>
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-purple-100 text-brand-purple dark:bg-purple-900/60 dark:text-pink-200">
+              <Wrench className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <div className="flex-1">
+              <h2 className="text-base font-extrabold text-brand-purple dark:text-pink-300">
+                Manuales de Emergencia y Lugares Seguros
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-secondary dark:text-ink-dark-secondary">
+                Guías rápidas ante llanta ponchada, motor descompuesto y ubicación de
+                gasolineras y restaurantes cercanos.
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <AccessibleButton
+              variant="purple"
+              onClick={() => navigate('/manuales')}
+            >
+              Ver manuales
+            </AccessibleButton>
+            <AccessibleButton
+              variant="outline-magenta"
+              onClick={() => navigate('/manuales?tab=lugares')}
+            >
+              Lugares seguros
+            </AccessibleButton>
+          </div>
+        </Card>
+
+        {/* Tarjeta 3 — Canales de Auxilio */}
         <Card variant="orange">
           <div className="flex items-start gap-3">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-ink-primary text-brand-orange">

@@ -1,5 +1,12 @@
 import { SpeechRatePreference } from '../types';
 
+export type VoiceCaptureState =
+  | 'idle'
+  | 'requesting_permission'
+  | 'listening'
+  | 'processing'
+  | 'error';
+
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
 }
@@ -43,6 +50,8 @@ const RATE_MAP: Record<SpeechRatePreference, number> = {
   rapida: 1.18,
 };
 
+let activeRecognition: SpeechRecognitionInstance | null = null;
+
 function sanitizeForSpeech(text: string): string {
   return text
     .replace(/[*_`#>~]/g, ' ')
@@ -65,6 +74,47 @@ function getPreferredSpanishVoice(): SpeechSynthesisVoice | null {
   );
 }
 
+async function ensureMicrophonePermission(): Promise<{ ok: boolean; message?: string }> {
+  if (typeof navigator === 'undefined') {
+    return { ok: false, message: 'Entorno sin acceso a audio.' };
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    // Algunos navegadores antiguos manejan permisos directamente al invocar SpeechRecognition
+    return { ok: true };
+  }
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    // Liberar de inmediato el stream para evitar conflicto con Web Speech API
+    for (const track of stream.getTracks()) {
+      track.stop();
+    }
+    return { ok: true };
+  } catch (err) {
+    const domErr = err as { name?: string };
+    if (domErr?.name === 'NotAllowedError' || domErr?.name === 'PermissionDeniedError') {
+      return {
+        ok: false,
+        message:
+          'Permiso de micrófono denegado. Habilítalo en el ícono de candado del navegador o escribe tu texto abajo.',
+      };
+    }
+    if (domErr?.name === 'NotFoundError' || domErr?.name === 'DevicesNotFoundError') {
+      return {
+        ok: false,
+        message:
+          'No se detectó micrófono en este dispositivo. Usa el cuadro de texto para escribir.',
+      };
+    }
+    return {
+      ok: false,
+      message:
+        'No fue posible activar el micrófono. Verifica que otra aplicación no lo esté usando.',
+    };
+  }
+}
+
 export const speechService = {
   isTtsSupported(): boolean {
     return typeof window !== 'undefined' && 'speechSynthesis' in window;
@@ -80,7 +130,21 @@ export const speechService = {
     try {
       window.speechSynthesis.cancel();
     } catch {
-      // Ignorar errores de síntesis en navegadores restringidos
+      // Ignorar errores en navegadores restringidos
+    }
+  },
+
+  stopActiveRecognition(): void {
+    if (!activeRecognition) return;
+    try {
+      activeRecognition.onresult = null;
+      activeRecognition.onerror = null;
+      activeRecognition.onend = null;
+      activeRecognition.abort();
+    } catch {
+      // Ignorar si ya cerró
+    } finally {
+      activeRecognition = null;
     }
   },
 
@@ -128,30 +192,50 @@ export const speechService = {
     }
   },
 
-  startListening(handlers: {
+  async startListening(handlers: {
+    onStateChange?: (state: VoiceCaptureState) => void;
     onTranscript: (text: string, isFinal: boolean) => void;
     onError: (friendlyMessage: string) => void;
-    onEnd: () => void;
-  }): (() => void) | null {
+    onEnd: (finalText: string) => void;
+  }): Promise<(() => void) | null> {
     const RecognitionCtor =
       typeof window !== 'undefined'
         ? window.SpeechRecognition || window.webkitSpeechRecognition
         : undefined;
 
     if (!RecognitionCtor) {
+      handlers.onStateChange?.('error');
       handlers.onError(
-        'Tu navegador no permite micrófono automático. Escribe tu consulta en el cuadro de texto.',
+        'Tu navegador no permite dictado por voz. Escribe tu consulta en el cuadro de texto.',
       );
-      handlers.onEnd();
+      handlers.onEnd('');
+      return null;
+    }
+
+    // Limpiar cualquier sesión previa para evitar InvalidStateError
+    this.stopActiveRecognition();
+    this.stopSpeaking();
+
+    handlers.onStateChange?.('requesting_permission');
+    const perm = await ensureMicrophonePermission();
+    if (!perm.ok) {
+      handlers.onStateChange?.('error');
+      handlers.onError(perm.message || 'No se otorgó permiso al micrófono.');
+      handlers.onEnd('');
       return null;
     }
 
     try {
       const recognition = new RecognitionCtor();
+      activeRecognition = recognition;
       recognition.lang = 'es-MX';
       recognition.interimResults = true;
       recognition.continuous = false;
       recognition.maxAlternatives = 1;
+
+      let latestTranscript = '';
+      let hadError = false;
+      let finished = false;
 
       recognition.onresult = (event) => {
         let combined = '';
@@ -161,44 +245,64 @@ export const speechService = {
           combined += res[0]?.transcript ?? '';
           if (res.isFinal) hasFinal = true;
         }
-        handlers.onTranscript(combined.trim(), hasFinal);
+        latestTranscript = combined.trim();
+        handlers.onTranscript(latestTranscript, hasFinal);
       };
 
       recognition.onerror = (event) => {
+        hadError = true;
         const errorMap: Record<string, string> = {
           'not-allowed':
-            'Permiso de micrófono desactivado. Puedes activarlo en tu navegador o escribir tu duda abajo.',
+            'Permiso de micrófono desactivado. Actívalo en el navegador o escribe abajo.',
           'service-not-allowed':
-            'El servicio de dictado no está disponible ahora. Usa el cuadro de texto alternativo.',
+            'El servicio de dictado no está disponible ahora. Usa el cuadro de texto.',
+          'audio-capture':
+            'No se pudo acceder al audio del micrófono. Revisa que esté conectado.',
           'no-speech':
-            'No escuché tu voz con claridad. Intenta hablar más cerca o escribe tu pregunta.',
+            'No escuché tu voz con claridad. Intenta de nuevo o escribe tu mensaje.',
           network:
-            'El reconocimiento por voz del navegador requiere conexión; puedes escribir tu consulta y se responderá al instante.',
-          aborted: 'Dictado detenido.',
+            'El reconocimiento de voz del navegador requiere conexión; puedes escribir tu consulta abajo y funcionará sin internet.',
+          aborted: 'Dictado cancelado.',
         };
-        handlers.onError(
-          errorMap[event.error] ||
-            'No fue posible capturar audio. Puedes escribir tu consulta manualmente.',
-        );
+        if (event.error !== 'aborted') {
+          handlers.onStateChange?.('error');
+          handlers.onError(
+            errorMap[event.error] ||
+              'No fue posible capturar audio. Puedes escribir tu consulta manualmente.',
+          );
+        }
       };
 
       recognition.onend = () => {
-        handlers.onEnd();
+        if (finished) return;
+        finished = true;
+        if (activeRecognition === recognition) {
+          activeRecognition = null;
+        }
+        if (!hadError) {
+          handlers.onStateChange?.('idle');
+        }
+        handlers.onEnd(latestTranscript);
       };
 
+      handlers.onStateChange?.('listening');
       recognition.start();
+
       return () => {
+        if (finished) return;
         try {
           recognition.stop();
         } catch {
-          // Ignorar si ya estaba detenido
+          this.stopActiveRecognition();
         }
       };
     } catch {
+      activeRecognition = null;
+      handlers.onStateChange?.('error');
       handlers.onError(
         'No se pudo iniciar el micrófono en este dispositivo. Escribe tu consulta abajo.',
       );
-      handlers.onEnd();
+      handlers.onEnd('');
       return null;
     }
   },

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   CircleMarker,
   GeoJSON,
   MapContainer,
+  Marker,
   Polyline,
   Popup,
   TileLayer,
@@ -15,18 +16,21 @@ import {
   CORRIDOR_POIS,
   CORRIDOR_POLYLINE,
 } from '../../data/corridorPueblaOrizaba';
-import { RoadIncident } from '../../types';
+import { IncidentCategory, RoadIncident } from '../../types';
+import { INCIDENT_CATEGORY_META } from '../../utils/routeSafety';
 
 interface CorridorMapProps {
   isOnline: boolean;
   userLat: number;
   userLng: number;
   selectedNodeId?: string;
+  destinationPin?: { lat: number; lng: number; name: string } | null;
   incidents: RoadIncident[];
   onSelectNode?: (nodeId: string) => void;
+  onResolveIncident?: (id: string) => void;
+  onDeleteIncident?: (id: string) => void;
 }
 
-// Coordenadas normalizadas al lienzo SVG (viewBox 0 0 380 230) para fallback offline
 function projectToSvg(lat: number, lng: number): { x: number; y: number } {
   const minLng = -98.24;
   const maxLng = -97.07;
@@ -41,15 +45,49 @@ function projectToSvg(lat: number, lng: number): { x: number; y: number } {
   };
 }
 
+function getRiskColor(nivelRiesgo: RoadIncident['nivelRiesgo']): string {
+  if (nivelRiesgo === 'alto') return '#DC2626'; // Rojo
+  if (nivelRiesgo === 'medio') return '#D97706'; // Ámbar/Amarillo
+  return '#16A34A'; // Verde
+}
+
+function createIncidentDivIcon(categoria: IncidentCategory, nivelRiesgo: RoadIncident['nivelRiesgo']) {
+  const meta = INCIDENT_CATEGORY_META[categoria] ?? INCIDENT_CATEGORY_META.otro;
+  const bg = getRiskColor(nivelRiesgo);
+  return L.divIcon({
+    className: 'rc-incident-divicon',
+    html: `<div style="display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:9999px;background:${bg};color:#fff;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);font-size:14px;">${meta.emoji}</div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 15],
+  });
+}
+
+function createDestinationDivIcon() {
+  return L.divIcon({
+    className: 'rc-dest-divicon',
+    html: `<div style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:9999px;background:#FF7A00;color:#1A1625;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.4);font-size:15px;font-weight:bold;">📍</div>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+  });
+}
+
 export const CorridorMap: React.FC<CorridorMapProps> = ({
   isOnline,
   userLat,
   userLng,
   selectedNodeId,
+  destinationPin,
   incidents,
   onSelectNode,
+  onResolveIncident,
+  onDeleteIncident,
 }) => {
   const [tileError, setTileError] = useState(false);
+
+  const activeIncidents = useMemo(
+    () => incidents.filter((inc) => inc.estado !== 'resuelto'),
+    [incidents],
+  );
 
   useEffect(() => {
     if (isOnline) {
@@ -57,7 +95,6 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
     }
   }, [isOnline]);
 
-  // Asegurar que iconos por defecto de Leaflet no rompan rutas si se usan
   useEffect(() => {
     delete (L.Icon.Default.prototype as unknown as { _getIconUrl?: unknown })._getIconUrl;
   }, []);
@@ -70,6 +107,7 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     }).join(' ');
     const userPt = projectToSvg(userLat, userLng);
+    const destPt = destinationPin ? projectToSvg(destinationPin.lat, destinationPin.lng) : null;
 
     return (
       <div className="relative overflow-hidden rounded-3xl border border-purple-200 bg-gradient-to-br from-[#FBF7FE] to-[#F1E8FA] p-3 dark:border-surface-dark-border dark:from-[#1A1326] dark:to-[#120D1B]">
@@ -85,7 +123,7 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
         <svg
           viewBox="0 0 380 230"
           role="img"
-          aria-label="Esquema offline del corredor carretero Puebla a Orizaba con alertas viales y paradores"
+          aria-label="Esquema offline del corredor carretero Puebla a Orizaba con alertas diferenciadas"
           className="h-56 w-full rounded-2xl bg-white/80 dark:bg-[#0E0A14]/90"
         >
           <defs>
@@ -95,7 +133,6 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
             </linearGradient>
           </defs>
 
-          {/* Cuadrícula sutil de referencia */}
           <g stroke="rgba(91,20,120,0.09)" strokeWidth="1">
             <line x1="0" y1="60" x2="380" y2="60" />
             <line x1="0" y1="120" x2="380" y2="120" />
@@ -105,7 +142,6 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
             <line x1="285" y1="0" x2="285" y2="230" />
           </g>
 
-          {/* Polilínea principal */}
           <polyline
             fill="none"
             stroke="url(#rc-route-grad)"
@@ -115,7 +151,6 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
             points={svgPoints}
           />
 
-          {/* Nodos principales */}
           {CORRIDOR_NODES.map((node, index) => {
             const pt = projectToSvg(node.lat, node.lng);
             const isSelected = selectedNodeId === node.id;
@@ -146,27 +181,50 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
             );
           })}
 
-          {/* Incidentes activos */}
-          {incidents.map((inc) => {
+          {/* Incidentes activos con color e ícono de categoría */}
+          {activeIncidents.map((inc) => {
             const pt = projectToSvg(inc.lat, inc.lng);
+            const color = getRiskColor(inc.nivelRiesgo);
+            const meta = INCIDENT_CATEGORY_META[inc.categoria] ?? INCIDENT_CATEGORY_META.otro;
             return (
               <g key={inc.id}>
+                <circle cx={pt.x} cy={pt.y} r="13" fill={color} opacity="0.24" />
                 <circle
                   cx={pt.x}
                   cy={pt.y}
                   r="10"
-                  fill={inc.nivelRiesgo === 'alto' ? '#C62828' : '#B45309'}
-                  opacity="0.25"
+                  fill={color}
+                  stroke="#FFFFFF"
+                  strokeWidth="1.5"
                 />
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r="5"
-                  fill={inc.nivelRiesgo === 'alto' ? '#C62828' : '#FF7A00'}
-                />
+                <text
+                  x={pt.x}
+                  y={pt.y + 3.5}
+                  textAnchor="middle"
+                  fontSize="10"
+                >
+                  {meta.emoji}
+                </text>
               </g>
             );
           })}
+
+          {/* Destino fijado */}
+          {destPt && (
+            <g>
+              <circle
+                cx={destPt.x}
+                cy={destPt.y}
+                r="10"
+                fill="#FF7A00"
+                stroke="#FFFFFF"
+                strokeWidth="2"
+              />
+              <text x={destPt.x} y={destPt.y + 3.5} textAnchor="middle" fontSize="10">
+                📍
+              </text>
+            </g>
+          )}
 
           {/* Ubicación GPS actual / simulada */}
           <g>
@@ -187,11 +245,13 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
             <span className="h-2.5 w-2.5 rounded-full bg-brand-magenta" /> Tu ubicación
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> Alerta vial
+            <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> Riesgo alto
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full border-2 border-brand-purple bg-white" />{' '}
-            Localidades
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-600" /> Precaución
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" /> Leve
           </span>
         </div>
       </div>
@@ -201,8 +261,8 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
   return (
     <div className="relative overflow-hidden rounded-3xl border border-purple-200 shadow-sm dark:border-surface-dark-border">
       <MapContainer
-        center={[18.96, -97.65]}
-        zoom={9}
+        center={destinationPin ? [destinationPin.lat, destinationPin.lng] : [18.96, -97.65]}
+        zoom={destinationPin ? 11 : 9}
         scrollWheelZoom={false}
         className="h-64 w-full"
       >
@@ -272,26 +332,59 @@ export const CorridorMap: React.FC<CorridorMapProps> = ({
           </CircleMarker>
         ))}
 
-        {incidents.map((inc) => (
-          <CircleMarker
-            key={inc.id}
-            center={[inc.lat, inc.lng]}
-            radius={8}
-            pathOptions={{
-              color: '#C62828',
-              fillColor: inc.nivelRiesgo === 'alto' ? '#EF4444' : '#FF7A00',
-              fillOpacity: 0.85,
-            }}
+        {activeIncidents.map((inc) => {
+          const meta = INCIDENT_CATEGORY_META[inc.categoria] ?? INCIDENT_CATEGORY_META.otro;
+          return (
+            <Marker
+              key={inc.id}
+              position={[inc.lat, inc.lng]}
+              icon={createIncidentDivIcon(inc.categoria, inc.nivelRiesgo)}
+            >
+              <Popup>
+                <div className="min-w-[170px] text-xs">
+                  <p className="font-extrabold text-red-700">
+                    {meta.emoji} {meta.label} · {inc.tipoIncidencia}
+                  </p>
+                  <p className="mt-0.5 font-semibold">{inc.tramo}</p>
+                  <p className="mt-1">{inc.accionPreventiva}</p>
+                  {(onResolveIncident || onDeleteIncident) && (
+                    <div className="mt-2 flex gap-1.5">
+                      {onResolveIncident && (
+                        <button
+                          type="button"
+                          onClick={() => onResolveIncident(inc.id)}
+                          className="rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                        >
+                          Resuelto
+                        </button>
+                      )}
+                      {onDeleteIncident && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteIncident(inc.id)}
+                          className="rounded-full bg-gray-200 px-2.5 py-1 text-[11px] font-bold text-gray-800"
+                        >
+                          Eliminar
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </Popup>
+            </Marker>
+          );
+        })}
+
+        {destinationPin && (
+          <Marker
+            position={[destinationPin.lat, destinationPin.lng]}
+            icon={createDestinationDivIcon()}
           >
             <Popup>
-              <div className="text-xs">
-                <p className="font-bold text-red-700">{inc.tipoIncidencia}</p>
-                <p>{inc.tramo}</p>
-                <p className="mt-1">{inc.accionPreventiva}</p>
-              </div>
+              <span className="text-xs font-bold">Destino: {destinationPin.name}</span>
             </Popup>
-          </CircleMarker>
-        ))}
+          </Marker>
+        )}
 
         <CircleMarker
           center={[userLat, userLng]}

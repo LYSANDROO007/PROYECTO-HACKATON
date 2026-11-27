@@ -9,6 +9,9 @@ export const EVENTOS_SEED: CommunityEvent[] = [
     que: 'Módulos gratuitos de toma de presión arterial, glucosa, vacunación estacional, exámenes de la vista y registro directo al programa IMSS-Bienestar.',
     cuando: 'Sábado 28 de noviembre, de 9:00 a 15:00 horas.',
     donde: 'Explanada del Parque Central de Acatzingo (frente a la Presidencia Municipal).',
+    lat: 18.9786,
+    lng: -97.7815,
+    nodeId: 'acatzingo',
     paraQue:
       'Acercar revisiones médicas preventivas sin costo a personas adultas mayores, familias rurales y personas en tránsito que no tienen seguridad social.',
     queLlevar: [
@@ -38,6 +41,9 @@ export const EVENTOS_SEED: CommunityEvent[] = [
     que: 'Atención ciudadana móvil para imprimir actas de nacimiento, actualizar CURP, tramitar la credencial INAPAM y orientar sobre becas y pensiones.',
     cuando: 'Miércoles 2 de diciembre, de 9:30 a 14:30 horas.',
     donde: 'Zócalo Municipal de Amozoc de Mota (bajo los portales principales).',
+    lat: 19.0462,
+    lng: -98.0434,
+    nodeId: 'amozoc',
     paraQue:
       'Evitar traslados costosos hasta la capital poblana a estudiantes, adultos mayores y familias de comunidades cercanas.',
     queLlevar: [
@@ -66,6 +72,9 @@ export const EVENTOS_SEED: CommunityEvent[] = [
     que: 'Estación comunitaria permanente con bebidas calientes, suero oral, carga gratuita de celular, cobijas térmicas y aviso en tiempo real de neblina en Cumbres de Maltrata.',
     cuando: 'Todos los días de 6:00 a 22:00 horas (guardia nocturna en días de neblina densa).',
     donde: 'Parador Comunitario Esperanza, acceso lateral Autopista 150D km 98.',
+    lat: 18.8594,
+    lng: -97.3728,
+    nodeId: 'esperanza',
     paraQue:
       'Proteger la salud y seguridad de migrantes, transportistas, estudiantes y familias que esperan mejores condiciones climáticas antes de cruzar Cumbres de Maltrata.',
     queLlevar: [
@@ -93,6 +102,9 @@ export const EVENTOS_SEED: CommunityEvent[] = [
     que: 'Acompañamiento práctico paso a paso para adultos mayores y estudiantes de primera generación sobre cómo usar trámites en línea, activar avisos por voz y evitar fraudes.',
     cuando: 'Viernes 4 de diciembre, de 16:00 a 18:00 horas.',
     donde: 'Biblioteca Municipal José Bernardo Couto, Centro, Orizaba, Ver.',
+    lat: 18.8505,
+    lng: -97.1036,
+    nodeId: 'orizaba',
     paraQue:
       'Reducir la brecha digital para que cada persona pueda consultar sus apoyos, usar mapas sin conexión y comunicarse con su familia con autonomía y seguridad.',
     queLlevar: [

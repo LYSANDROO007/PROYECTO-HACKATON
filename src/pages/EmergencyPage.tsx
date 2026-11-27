@@ -5,8 +5,10 @@ import {
   PhoneCall,
   ShieldAlert,
   Volume2,
+  Wrench,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { AccessibleButton } from '../components/common/AccessibleButton';
 import { Card } from '../components/common/Card';
 import { VoiceButton } from '../components/voice/VoiceButton';
 import { useAppContext } from '../context/AppContext';
@@ -66,6 +68,15 @@ export const EmergencyPage: React.FC = () => {
       </header>
 
       <div className="flex flex-col gap-4 px-4">
+        <AccessibleButton
+          variant="purple"
+          fullWidth
+          onClick={() => navigate('/manuales')}
+        >
+          <Wrench className="h-5 w-5" aria-hidden="true" />
+          Manuales (Llanta / Motor) y Lugares Seguros
+        </AccessibleButton>
+
         {/* Canales de marcación directa */}
         <section aria-labelledby="canales-heading" className="space-y-3">
           <h2

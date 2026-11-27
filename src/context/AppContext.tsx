@@ -1,12 +1,25 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AccessibilitySettings,
   OfflineQueueItem,
   OfflineQueueItemType,
   RoadIncident,
+  RouteNavigationIntent,
+  RouteSafetySummary,
+  RouteSafetyVote,
+  SafetyLevel,
   ToastMessage,
   UserProfile,
 } from '../types';
+import { cacheManager } from '../services/cacheManager';
 import { geminiService } from '../services/geminiService';
 import { speechService } from '../services/speechService';
 import {
@@ -14,6 +27,7 @@ import {
   DEFAULT_USER_PROFILE,
   storageService,
 } from '../services/storageService';
+import { calculateRouteSafety } from '../utils/routeSafety';
 
 interface AppContextValue {
   browserOnline: boolean;
@@ -35,13 +49,24 @@ interface AppContextValue {
   isSyncingQueue: boolean;
   roadIncidents: RoadIncident[];
   addRoadIncident: (incident: RoadIncident) => void;
+  resolveRoadIncident: (id: string) => void;
+  deleteRoadIncident: (id: string) => void;
+  safetyVotes: RouteSafetyVote[];
+  addSafetyVote: (nivel: SafetyLevel, tramo?: string) => void;
+  routeSafety: RouteSafetySummary;
+  routeNavigationIntent: RouteNavigationIntent | null;
+  setRouteNavigationIntent: (intent: RouteNavigationIntent | null) => void;
   toasts: ToastMessage[];
   pushToast: (message: string, type?: ToastMessage['type']) => void;
   dismissToast: (id: string) => void;
   voiceModalOpen: boolean;
-  openVoiceModal: (initialPrompt?: string) => void;
+  openVoiceModal: (initialPrompt?: string, initialInputText?: string) => void;
   closeVoiceModal: () => void;
   voiceInitialPrompt: string;
+  voiceInitialInput: string;
+  smartAssistantOpen: boolean;
+  openSmartAssistant: () => void;
+  closeSmartAssistant: () => void;
   geminiApiKey: string;
   saveGeminiApiKey: (key: string) => void;
 }
@@ -66,9 +91,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [roadIncidents, setRoadIncidents] = useState<RoadIncident[]>(() =>
     storageService.getRoadIncidents(),
   );
+  const [safetyVotes, setSafetyVotes] = useState<RouteSafetyVote[]>(() =>
+    storageService.getSafetyVotes(),
+  );
+  const [routeNavigationIntent, setRouteNavigationIntent] =
+    useState<RouteNavigationIntent | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [voiceInitialPrompt, setVoiceInitialPrompt] = useState('');
+  const [voiceInitialInput, setVoiceInitialInput] = useState('');
+  const [smartAssistantOpen, setSmartAssistantOpen] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState<string>(() =>
     storageService.getGeminiApiKey(),
   );
@@ -92,14 +124,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [dismissToast],
   );
 
-  // Cargar datos iniciales de IndexedDB
+  // Cargar datos iniciales de IndexedDB y ejecutar limpieza automática de caché
   useEffect(() => {
     let active = true;
     void (async () => {
       await storageService.ensureSeedData();
+      await cacheManager.runAutomaticCleanup();
       const queue = await storageService.getOfflineQueue();
       if (active) {
         setOfflineQueue(queue);
+        setRoadIncidents(storageService.getRoadIncidents());
       }
     })();
     return () => {
@@ -167,6 +201,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setRoadIncidents(updated);
   }, []);
 
+  const resolveRoadIncident = useCallback(
+    (id: string) => {
+      const updated = storageService.resolveRoadIncident(id);
+      setRoadIncidents(updated);
+      pushToast('Reporte marcado como resuelto. Semáforo actualizado.', 'success');
+    },
+    [pushToast],
+  );
+
+  const deleteRoadIncident = useCallback(
+    (id: string) => {
+      const updated = storageService.deleteRoadIncident(id);
+      setRoadIncidents(updated);
+      pushToast('Reporte eliminado del mapa.', 'info');
+    },
+    [pushToast],
+  );
+
+  const addSafetyVote = useCallback(
+    (nivel: SafetyLevel, tramo = 'Corredor Puebla–Orizaba') => {
+      const vote: RouteSafetyVote = {
+        id: `vote-${Date.now()}`,
+        nivel,
+        tramo,
+        createdAt: new Date().toISOString(),
+      };
+      const updated = storageService.saveSafetyVote(vote);
+      setSafetyVotes(updated);
+      const labelMap: Record<SafetyLevel, string> = {
+        verde: 'Segura (Verde)',
+        amarillo: 'Precaución (Amarillo)',
+        rojo: 'Peligrosa (Rojo)',
+      };
+      pushToast(`Calificación registrada: ${labelMap[nivel]}.`, 'success');
+    },
+    [pushToast],
+  );
+
+  const routeSafety = useMemo(
+    () => calculateRouteSafety(roadIncidents, safetyVotes),
+    [roadIncidents, safetyVotes],
+  );
+
   const enqueueOfflineTask = useCallback(
     async (
       type: OfflineQueueItemType,
@@ -229,10 +306,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (item.type === 'reporte_ruta' && result.incidenteEstructurado) {
           addRoadIncident({
             id: `inc-sync-${item.id}`,
+            categoria: result.incidenteEstructurado.categoria ?? 'otro',
             ...result.incidenteEstructurado,
             lat: 18.8594,
             lng: -97.3728,
             reportadoHace: 'Sincronizado ahora',
+            createdAt: new Date().toISOString(),
+            estado: 'activo',
           });
         }
 
@@ -261,7 +341,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     accessibility.speechRate,
   ]);
 
-  // Sincronización automática cuando isOnline pasa de false -> true
   useEffect(() => {
     const wasOnline = prevOnlineRef.current;
     prevOnlineRef.current = isOnline;
@@ -276,16 +355,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setOfflineQueue((prev) => prev.filter((item) => item.status !== 'synced'));
   }, []);
 
-  const openVoiceModal = useCallback((initialPrompt = '') => {
+  const openVoiceModal = useCallback((initialPrompt = '', initialInputText = '') => {
     setVoiceInitialPrompt(initialPrompt);
+    setVoiceInitialInput(initialInputText);
     setVoiceModalOpen(true);
   }, []);
 
   const closeVoiceModal = useCallback(() => {
+    speechService.stopActiveRecognition();
     speechService.stopSpeaking();
     setVoiceModalOpen(false);
     setVoiceInitialPrompt('');
+    setVoiceInitialInput('');
   }, []);
+
+  const openSmartAssistant = useCallback(() => setSmartAssistantOpen(true), []);
+  const closeSmartAssistant = useCallback(() => setSmartAssistantOpen(false), []);
 
   const saveGeminiApiKey = useCallback(
     (key: string) => {
@@ -319,6 +404,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isSyncingQueue,
         roadIncidents,
         addRoadIncident,
+        resolveRoadIncident,
+        deleteRoadIncident,
+        safetyVotes,
+        addSafetyVote,
+        routeSafety,
+        routeNavigationIntent,
+        setRouteNavigationIntent,
         toasts,
         pushToast,
         dismissToast,
@@ -326,6 +418,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openVoiceModal,
         closeVoiceModal,
         voiceInitialPrompt,
+        voiceInitialInput,
+        smartAssistantOpen,
+        openSmartAssistant,
+        closeSmartAssistant,
         geminiApiKey,
         saveGeminiApiKey,
       }}

@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Calendar, MapPin, Sparkles, Volume2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Calendar,
+  ExternalLink,
+  MapPin,
+  Navigation,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AccessibleButton } from '../components/common/AccessibleButton';
 import { Card } from '../components/common/Card';
@@ -12,10 +20,11 @@ import { geminiService } from '../services/geminiService';
 import { speechService } from '../services/speechService';
 import { storageService } from '../services/storageService';
 import { AssistantResponse, CommunityEvent } from '../types';
+import { buildGoogleMapsUrl, createNavigationIntent } from '../utils/navigationHelper';
 
 export const EventsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { openVoiceModal } = useAppContext();
+  const { openVoiceModal, setRouteNavigationIntent, pushToast } = useAppContext();
   const { accessibility } = useAccessibility();
   const { isOnline } = useConnectivity();
 
@@ -42,6 +51,21 @@ export const EventsPage: React.FC = () => {
     } finally {
       setOrganizing(false);
     }
+  };
+
+  const handleStartRouteToEvent = (ev: CommunityEvent) => {
+    setRouteNavigationIntent(
+      createNavigationIntent({
+        name: ev.titulo,
+        address: ev.donde,
+        lat: ev.lat,
+        lng: ev.lng,
+        nodeId: ev.nodeId,
+        autoStart: true,
+      }),
+    );
+    pushToast(`Iniciando ruta hacia ${ev.municipio}`, 'info');
+    navigate('/rutas');
   };
 
   return (
@@ -102,14 +126,38 @@ export const EventsPage: React.FC = () => {
                     <dd className="inline">{ev.cuando}</dd>
                   </div>
                 </div>
-                <div className="flex items-start gap-2">
-                  <MapPin
-                    className="mt-0.5 h-4 w-4 shrink-0 text-brand-magenta"
-                    aria-hidden="true"
-                  />
-                  <div>
-                    <dt className="inline font-bold">Dónde: </dt>
-                    <dd className="inline">{ev.donde}</dd>
+                <div className="rounded-2xl bg-surface-light p-3 dark:bg-surface-dark">
+                  <div className="flex items-start gap-2">
+                    <MapPin
+                      className="mt-0.5 h-4 w-4 shrink-0 text-brand-magenta"
+                      aria-hidden="true"
+                    />
+                    <div className="flex-1">
+                      <dt className="inline font-bold">Dónde: </dt>
+                      <dd className="inline">{ev.donde}</dd>
+                    </div>
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartRouteToEvent(ev)}
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-full bg-brand-orange px-3.5 text-xs font-extrabold text-ink-primary shadow-sm hover:bg-brand-orange-hover"
+                    >
+                      <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                      Iniciar ruta
+                    </button>
+                    {isOnline && (
+                      <a
+                        href={buildGoogleMapsUrl(ev.lat, ev.lng, ev.donde)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Abrir ${ev.donde} en Google Maps`}
+                        className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-full border border-brand-magenta px-3 text-xs font-bold text-brand-magenta dark:text-pink-300"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        Maps
+                      </a>
+                    )}
                   </div>
                 </div>
                 <div>

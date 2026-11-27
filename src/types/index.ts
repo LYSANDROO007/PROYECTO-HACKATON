@@ -22,6 +22,9 @@ export interface TramiteLocation {
   direccion: string;
   horario: string;
   referencia: string;
+  lat: number;
+  lng: number;
+  nodeId: string;
 }
 
 export interface Tramite {
@@ -44,6 +47,9 @@ export interface CommunityEvent {
   que: string;
   cuando: string;
   donde: string;
+  lat: number;
+  lng: number;
+  nodeId: string;
   paraQue: string;
   queLlevar: string[];
   requisitos: string[];
@@ -72,6 +78,35 @@ export interface SafetyProtocol {
   ubicacionesSeguras?: string[];
 }
 
+export interface EmergencyManual {
+  id: string;
+  titulo: string;
+  categoria: 'mecanica' | 'llantas' | 'frenos' | 'electrico';
+  urgencia: 'alta' | 'media';
+  tiempoLectura: string;
+  resumenCorto: string;
+  resumenVoz: string;
+  queNoHacer: string;
+  pasos: string[];
+  cuandoPedirAyuda: string;
+}
+
+export type SafePlaceType = 'gasolinera' | 'estacion_servicio' | 'restaurante';
+
+export interface SafePlace {
+  id: string;
+  nombre: string;
+  tipo: SafePlaceType;
+  tramo: string;
+  km: number;
+  direccion: string;
+  horario: string;
+  servicios: string[];
+  lat: number;
+  lng: number;
+  nodeId: string;
+}
+
 export interface CorridorNode {
   id: string;
   nombre: string;
@@ -93,8 +128,18 @@ export interface CorridorPOI {
   detalle: string;
 }
 
+export type IncidentCategory =
+  | 'neblina'
+  | 'accidente'
+  | 'obra'
+  | 'bloqueo'
+  | 'seguridad'
+  | 'clima'
+  | 'otro';
+
 export interface RoadIncident {
   id: string;
+  categoria: IncidentCategory;
   tipoIncidencia: string;
   tramo: string;
   nivelRiesgo: 'alto' | 'medio' | 'bajo';
@@ -102,6 +147,28 @@ export interface RoadIncident {
   lat: number;
   lng: number;
   reportadoHace: string;
+  createdAt: string;
+  estado?: 'activo' | 'resuelto';
+}
+
+export type SafetyLevel = 'verde' | 'amarillo' | 'rojo';
+
+export interface RouteSafetyVote {
+  id: string;
+  nivel: SafetyLevel;
+  tramo: string;
+  comentario?: string;
+  createdAt: string;
+}
+
+export interface RouteSafetySummary {
+  nivel: SafetyLevel;
+  etiqueta: string;
+  descripcion: string;
+  puntaje: number;
+  reportesActivos: number;
+  reportesCriticos: number;
+  votosRecientes: number;
 }
 
 export interface NavigationStep {
@@ -111,6 +178,15 @@ export interface NavigationStep {
   distanciaKm: number;
   tiempoRestanteMin: number;
   alerta?: string;
+}
+
+export interface RouteNavigationIntent {
+  destinationName: string;
+  destinationAddress: string;
+  lat: number;
+  lng: number;
+  nodeId?: string;
+  autoStart?: boolean;
 }
 
 export type OfflineQueueItemType = 'consulta' | 'reporte_ruta';
@@ -125,6 +201,7 @@ export interface OfflineQueueItem {
   status: OfflineQueueStatus;
   aiResponse?: string;
   structuredIncident?: {
+    categoria?: IncidentCategory;
     tipoIncidencia: string;
     tramo: string;
     nivelRiesgo: 'alto' | 'medio' | 'bajo';
@@ -139,6 +216,7 @@ export interface AssistantResponse {
   pasos?: string[];
   origen: 'gemini' | 'local_offline' | 'local_fallback' | 'encolado_offline';
   incidenteEstructurado?: {
+    categoria?: IncidentCategory;
     tipoIncidencia: string;
     tramo: string;
     nivelRiesgo: 'alto' | 'medio' | 'bajo';
@@ -151,4 +229,12 @@ export interface ToastMessage {
   id: string;
   type: 'info' | 'success' | 'warning' | 'error';
   message: string;
+}
+
+export interface SmartIntentResult {
+  targetPath: string;
+  sectionLabel: string;
+  explanation: string;
+  confidence: 'alta' | 'media';
+  highlightId?: string;
 }

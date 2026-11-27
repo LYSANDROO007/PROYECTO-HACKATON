@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
   CloudOff,
   Eye,
   EyeOff,
+  HardDrive,
   KeyRound,
   RefreshCw,
   Sliders,
@@ -16,6 +17,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAccessibility } from '../hooks/useAccessibility';
 import { useConnectivity } from '../hooks/useConnectivity';
 import { useOfflineQueue } from '../hooks/useOfflineQueue';
+import { cacheManager, CacheStats } from '../services/cacheManager';
 import { SpeechRatePreference } from '../types';
 
 export const SettingsPage: React.FC = () => {
@@ -30,14 +32,39 @@ export const SettingsPage: React.FC = () => {
     clearSyncedItems,
     isSyncingQueue,
   } = useOfflineQueue();
-  const { geminiApiKey, saveGeminiApiKey, userProfile } = useAppContext();
+  const { geminiApiKey, saveGeminiApiKey, userProfile, pushToast } = useAppContext();
 
   const [keyInput, setKeyInput] = useState(geminiApiKey);
   const [showKey, setShowKey] = useState(false);
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [cleaningCache, setCleaningCache] = useState(false);
+
+  const loadStats = useCallback(async () => {
+    const stats = await cacheManager.getCacheStats();
+    setCacheStats(stats);
+  }, []);
+
+  useEffect(() => {
+    void loadStats();
+  }, [loadStats, offlineQueue.length]);
 
   const handleSaveKey = (e: React.FormEvent) => {
     e.preventDefault();
     saveGeminiApiKey(keyInput);
+  };
+
+  const handleClearCache = async () => {
+    setCleaningCache(true);
+    try {
+      const res = await cacheManager.clearTransientCache();
+      await loadStats();
+      pushToast(
+        `Caché optimizada: ${res.freedTiles} mosaicos temporales y ${res.clearedSynced} historiales liberados.`,
+        'success',
+      );
+    } finally {
+      setCleaningCache(false);
+    }
   };
 
   return (
@@ -45,7 +72,7 @@ export const SettingsPage: React.FC = () => {
       <header className="rc-brand-gradient rounded-b-[2.25rem] px-5 pb-6 pt-5 text-white shadow-lg">
         <h1 className="text-2xl font-extrabold">Ajustes y Sincronización</h1>
         <p className="mt-1 text-xs text-pink-100">
-          Accesibilidad visual/auditiva, simulador offline y clave segura de IA.
+          Accesibilidad visual/auditiva, simulador offline, caché y clave de IA.
         </p>
       </header>
 
@@ -280,7 +307,50 @@ export const SettingsPage: React.FC = () => {
           </div>
         </Card>
 
-        {/* Sección 3: Google Gemini BYOK */}
+        {/* Sección 3: Gestión de Memoria Caché */}
+        <Card className="space-y-3">
+          <div className="flex items-center gap-2 text-brand-purple dark:text-pink-300">
+            <HardDrive className="h-5 w-5" aria-hidden="true" />
+            <h2 className="text-lg font-extrabold">Memoria Caché y Almacenamiento</h2>
+          </div>
+          <p className="text-xs text-ink-secondary dark:text-ink-dark-secondary">
+            RutaContigo limita automáticamente el caché de mosaicos del mapa (máx. 60) y purga
+            reportes resueltos antiguos para mantener la app ligera.
+          </p>
+
+          {cacheStats && (
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-2xl bg-surface-light p-3 dark:bg-surface-dark">
+                <p className="text-[11px] text-ink-secondary dark:text-ink-dark-secondary">
+                  Espacio ocupado
+                </p>
+                <p className="mt-0.5 text-sm font-extrabold">
+                  {cacheStats.estimatedUsageMb} MB
+                </p>
+              </div>
+              <div className="rounded-2xl bg-surface-light p-3 dark:bg-surface-dark">
+                <p className="text-[11px] text-ink-secondary dark:text-ink-dark-secondary">
+                  Mosaicos de mapa
+                </p>
+                <p className="mt-0.5 text-sm font-extrabold">
+                  {cacheStats.osmCachedTiles} / 60 máx.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <AccessibleButton
+            variant="outline-magenta"
+            fullWidth
+            disabled={cleaningCache}
+            onClick={() => void handleClearCache()}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            {cleaningCache ? 'Limpiando caché...' : 'Limpiar caché temporal ahora'}
+          </AccessibleButton>
+        </Card>
+
+        {/* Sección 4: Google Gemini BYOK */}
         <Card className="space-y-3">
           <div className="flex items-center gap-2 text-brand-purple dark:text-pink-300">
             <KeyRound className="h-5 w-5" aria-hidden="true" />
@@ -336,7 +406,6 @@ export const SettingsPage: React.FC = () => {
           </form>
         </Card>
 
-        {/* Información del perfil y equipo */}
         <Card className="text-xs text-ink-secondary dark:text-ink-dark-secondary">
           <p className="font-bold text-ink-primary dark:text-white">
             Perfil activo: {userProfile.name || 'Acceso rápido local'} ({userProfile.community})
